@@ -9,7 +9,7 @@ version.workspace = true
 
 [dependencies]
 rayon = "1"
-rust_xlsxwriter = "0.103"
+rust_xlsxwriter = "0.104"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 zeidex-matching = { path = "../matching" }
