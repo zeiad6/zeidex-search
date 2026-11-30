@@ -14,7 +14,7 @@ version.workspace = true
 # zip 9; pinned by revision so the build is reproducible.
 docx-rs = { git = "https://github.com/bokuweb/docx-rs", rev = "3b959fa73e6ea78a3c96ab50416407b2c3b8fa7a" }
 zeidex-ocr = { path = "../ocr_engine" }
-rust_xlsxwriter = "0.103"
+rust_xlsxwriter = "0.104"
 thiserror = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
