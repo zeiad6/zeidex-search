@@ -83,6 +83,22 @@ resolves the model directory as: `ZEIDEX_MODELS_DIR` → bundled
 `<resources>/models` → a development checkout (`third_party/models`) → the
 per-user data dir.
 
+### Installer scope and the startup entry
+
+The NSIS package uses `"installMode": "both"`: a normal run installs per-user
+under `%LOCALAPPDATA%` with no elevation, while an elevated run (or
+`setup.exe /S /AllUsers`) installs under `Program Files` and registers under
+`HKLM`. The MSI is machine-wide. The release job installs with `/S /AllUsers`
+and fails unless the uninstall entry is under `HKLM` and `InstallLocation` is
+inside `Program Files`.
+
+On first launch the app adds one entry to the system startup list
+(`HKCU\…\Run\Zeidex Search` on Windows, an XDG file on Linux, a LaunchAgent on
+macOS). Later launches repair an entry that points at an older copy but never
+re-add one the user removed. `zeidex --register-startup` and
+`zeidex --unregister-startup` do the same without opening the window; the
+Windows release job runs them against the installed executable.
+
 Release automation lives in `.github/workflows/release.yml`: on a `v*` tag (or a
 manual dispatch) it builds `.deb` + `.AppImage` on Ubuntu and `.msi` + `.nsis`
 on Windows, stages ONNX Runtime and pdfium next to the executable, and uploads

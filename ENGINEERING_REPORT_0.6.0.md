@@ -1,9 +1,14 @@
-# Zeidex 0.6.0 — engineering report
+# Zeidex 0.6.1 — engineering report
 
-This report covers the 0.6.0 release only. It records what was built, what was
-measured, and — in section K — what this machine could not exercise. Numbers
-come from the arm64 Linux host described in section D; they are not copied from
-an earlier release and not estimated.
+This report covers the published 0.6.1 release: the 0.6.0 engine, unchanged,
+plus a per-machine installer option and a startup entry the app manages itself.
+It records what was built, what was measured, and — in section K — what this
+machine could not exercise. Numbers come from the arm64 Linux host described in
+section D; they are not copied from an earlier release and not estimated.
+
+The engine sections (orientation, per-page recovery, preprocessing) still
+describe 0.6.0 because no OCR, PDF, orientation or preprocessing code changed
+between the tags; the two additions are in section B and section J.
 
 ## A. What this release is
 
@@ -31,18 +36,20 @@ the middle of a 200-page file. Three changes carry the release:
 | Model loading (`onnx.rs`) | Optional `doc_ori` session, fail-soft when absent or corrupt. Execution providers now report whether a GPU was chosen and retry on CPU if session creation fails. |
 | Frontend (`api.ts`, `OcrStudio.tsx`) | `PageResult` extended; page selector marks failed pages; rotation/cleaning/error badge; retry-one-page flow; `mergeRetriedPage` keys on `page_index`. |
 | Models (`scripts/fetch_models.sh`) | Downloads `doc_ori.onnx` (PP-LCNet_x1_0_doc_ori). |
-| CI (`ci.yml`) | Orientation, photo and photo-quality tests run with real models; `doc_ori` is in the checksum manifest. |
-| Release (`release.yml`) | A `verify` job (format, clippy, unit suite, real-model tests, frontend tests and build) gates both bundle jobs. |
+| CI (`ci.yml`) | Orientation, photo and photo-quality tests run with real models; `doc_ori` is in the checksum manifest. The Windows job runs format, clippy, the core workspace suite, the shell suite and the frontend tests — it is no longer a `cargo check`. |
+| Installer (`tauri.conf.json`) | NSIS `installMode` changed from `currentUser` to `both`: the same `.exe` installs per-user without a password or machine-wide with one. The MSI was already `perMachine` and is unchanged. |
+| Startup entry (`autostart.rs`, `lib.rs`) | `reconcile(first_launch)` adds one entry on a fresh profile and repairs a stale one on later launches; `set_enabled` backs `--register-startup` / `--unregister-startup`; the Windows value name is the bundle's product name so the NSIS uninstaller removes it; the 0.5.x `Zeidex` name is cleaned up; `StartupApproved` is read and cleared so the switch agrees with Windows' own startup list. |
+| Release (`release.yml`) | A `verify` job (format, clippy, unit suite, real-model tests, frontend tests and build, shell clippy and shell suite) gates both bundle jobs; the Windows job installs NSIS with `/S /AllUsers`, asserts the HKLM entry and a `Program Files` location, checks both runtime DLLs, runs the installed binary's `--register-startup` (twice: once fresh, once after marking the entry disabled), then uninstalls and asserts the files and the startup value are gone; the MSI payload is extracted and inspected; the deb is installed before it is published. |
 
 ## C. Version bump
 
 | File | Value |
 | --- | --- |
-| `core/Cargo.toml` (workspace) | `0.6.0` |
+| `core/Cargo.toml` (workspace) | `0.6.1` |
 | `core/Cargo.lock` | 13 workspace entries |
-| `src-tauri/Cargo.toml` / `src-tauri/Cargo.lock` | `0.6.0` |
-| `src-tauri/tauri.conf.json` | `0.6.0` |
-| `app/package.json` / `app/package-lock.json` | `0.6.0` |
+| `src-tauri/Cargo.toml` / `src-tauri/Cargo.lock` | `0.6.1` |
+| `src-tauri/tauri.conf.json` | `0.6.1` |
+| `app/package.json` / `app/package-lock.json` | `0.6.1` |
 
 ## D. Rust gates
 
@@ -204,6 +211,36 @@ The per-line output is in the run log; the only non-zero line is
 `long_greeting.png` (CER 4.35 %, one word dropped) — nine of the ten lines are
 transcribed exactly.
 
+### 0.6.1 gates
+
+The engine did not change, so the accuracy suites were not re-measured for new
+numbers. The two additions and the shell around them were run on this host:
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Shell formatting | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` | clean |
+| Shell clippy | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` | clean |
+| Shell tests | `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **96 passed**, 0 failed |
+| Windows-only module | `cargo check` and `cargo clippy -- -D warnings` for `x86_64-pc-windows-msvc` on a stub crate that includes the real `#[cfg(target_os = "windows")] mod platform` verbatim | clean |
+| Frontend tests | `npm test` in `app/` | **114 passed**, 0 failed |
+| Frontend build | `npm run build` in `app/` | 493 kB JS (142 kB gzip), 82 kB CSS (14 kB gzip) |
+| Workspace | `cargo test --workspace --manifest-path core/Cargo.toml` with the real models and PDFium | every suite passed; cargo stops at the first failing binary and the run reached the final doc-test block |
+
+The Windows-module check exists because the Linux build cannot compile that
+module: the full tree cannot be cross-checked either, since `aws-lc-sys` needs a
+Windows C compiler. Copying the module into a stub crate and checking it for the
+MSVC target caught a real defect — `WINDOWS_APPROVED_KEY` was used but not
+imported — that would otherwise have failed the Windows job after the tag.
+
+The parts of that module that encode assumptions rather than calls are not left
+to the Windows runner. `parse_reg_sz`, `parse_approval` and `plan_repair` are
+host-independent and tested here: the quoted `REG_SZ` shape (including CRLF and a
+path that repeats the value name), the 12-byte `StartupApproved` blob (`0x02`
+enabled, `0x03` user-disabled, `0x06` policy-disabled), and the decision that a
+stale entry switched off in Windows' startup list is removed rather than
+rewritten — the difference between honouring the user's choice and quietly
+undoing it on the next upgrade.
+
 ### The test data
 
 Every fixture is in the repository, and most are generated by a script in
@@ -292,7 +329,71 @@ the 1.32 GiB five-page figure is made of and why the default is 2 and not 5.
 
 ## J. Packages
 
-PENDING
+### The installer
+
+| Artefact | Scope | Built by |
+| --- | --- | --- |
+| `Zeidex.Search_0.6.1_x64-setup.exe` (NSIS) | per-user by default; per-machine with `/AllUsers` or the admin prompt | `release.yml`, `windows-latest` |
+| `Zeidex.Search_0.6.1_x64_en-US.msi` | per-machine (`InstallScope="perMachine"`) | `release.yml`, WiX |
+| `Zeidex.Search_0.6.1_amd64.deb` | system package, dependencies repaired before install | `release.yml`, `ubuntu-22.04` |
+| `Zeidex.Search_0.6.1_amd64.AppImage` | portable | same |
+
+`installMode` moved from `currentUser` to `both`. In Tauri's NSIS template that
+is the multi-user mode: the installer asks for the highest execution level,
+`MULTIUSER_INIT` reads `/AllUsers` or `/CurrentUser` from the command line, and
+an interactive install shows the choice. The value is not `perMachine` because
+that would force an administrator prompt on the user who only wants the app in
+their own profile. The MSI was already per-machine and did not change.
+
+### What the release job proves
+
+The Windows job is the only place a Windows package is executed, so it is the
+only evidence for the installer and the startup entry. It runs, in order:
+
+1. `setup.exe /S /AllUsers`, then fails unless the uninstall entry is under
+   `HKLM`, `InstallLocation` (quotes trimmed) is inside `Program Files`, and
+   `zeidex.exe`, `onnxruntime.dll` and `pdfium.dll` are present.
+2. `zeidex.exe --register-startup`, then fails unless
+   `HKCU\...\Run\Zeidex Search` exists and names that executable.
+3. Writes a disabled `StartupApproved\Run` blob, runs `--register-startup`
+   again, and fails unless the blob is gone — the switch has to be able to undo
+   a disable made in Task Manager.
+4. `uninstall.exe /S /AllUsers`, then fails if `zeidex.exe` or the `Run` value
+   survives.
+
+The Linux job installs the `.deb` and checks the desktop entry before the asset
+is uploaded. Nothing in either job observes a GUI session: the startup entry is
+proven through the registry and the CLI flags, not by signing in.
+
+### The startup entry
+
+| Platform | Mechanism | Removed by |
+| --- | --- | --- |
+| Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Zeidex Search` = `"<exe>" --autostart` | the Settings switch, `--unregister-startup`, or the NSIS uninstaller (it deletes `Run\<productName>`) |
+| Linux | `$XDG_CONFIG_HOME/autostart/zeidex.desktop` | the Settings switch, or deleting the file |
+| macOS | `~/Library/LaunchAgents/com.zeidexsoft.zeidex.plist` | the Settings switch, or removing the plist |
+
+Three rules decide when it is written:
+
+- **First launch only adds.** `reconcile(first_launch)` is called before
+  `AppState` writes the config file, so `first_launch` is true exactly once per
+  user profile. Turning the entry off therefore sticks.
+- **Later launches only repair.** An entry that points at an older copy (a
+  per-user 0.5.x install replaced by a machine-wide 0.6.1 install) is rewritten
+  to the running executable; an entry the user removed is left removed.
+- **The Windows value name is the product name.** The NSIS uninstaller deletes
+  `Run\<productName>`; any other name would survive an uninstall and launch a
+  deleted executable at the next sign-in. The 0.5.x name (`Zeidex`) is removed
+  when the entry is written or cleared, so an upgrade cannot leave two.
+
+`StartupApproved\Run\<name>` is read as part of the status: a `0x02` blob (or no
+blob at all) is enabled, `0x03`/`0x06` is disabled. `set(true)` deletes the blob
+so switching the app back on in Zeidex also re-enables it in Windows' own list;
+`repair` deliberately does not, because that would override the user's choice on
+every launch.
+
+A debug build is skipped: registering `target/debug` would put a cargo build in
+the startup list.
 
 ## K. What was not exercised
 
@@ -300,8 +401,9 @@ Listed with the reason, not as done:
 
 | Thing | Why not |
 | --- | --- |
-| Windows runtime and autostart | This host is Linux aarch64. `ci.yml` now runs format, clippy, the core and shell test suites and the frontend tests on `windows-latest`, and `release.yml` builds MSI/NSIS there, but no Windows binary was run in this environment: the registry autostart value, the tray menu, Start Minimized and the webview were not observed. |
-| MSI/NSIS installers | Built only by the Windows runner in `release.yml`. Their existence and digests are reported from the release, not from a local build; the silent install and the administrative MSI extraction added to `release.yml` are the only installation evidence, and they run on the runner, not here. |
+| Windows runtime and GUI | This host is Linux aarch64. `ci.yml` runs format, clippy, the core and shell test suites and the frontend tests on `windows-latest`, and `release.yml` builds and executes the installed binary there, but no Windows desktop session was observed in this environment: the tray menu, Start Minimized, the webview and the window behaviour were not seen. The registry writes themselves are checked by the release job. |
+| A real sign-in | The `Run` value and the `StartupApproved` blob are written and read by the release job, but no job signs out and back in, so "Windows launches it at login" rests on the documented `Run` semantics, not on an observed launch. The Linux XDG file and the macOS plist are covered by unit tests only; no desktop login session was exercised on either. |
+| MSI/NSIS installers | Built and executed only by the Windows runner in `release.yml`; their digests are reported from the release, not from a local build. The per-machine silent install, the startup entry, the re-enable path and the uninstall are the installation evidence, and they run on the runner, not here. |
 | GPU execution (CUDA / DirectML) | No CUDA or DirectML device or driver on this host. The provider selection and the CPU retry in `load_session` are in the code, but the fallback was never triggered by a real driver failure here; only session creation on CPU was exercised. |
 | macOS | Built from source, not tested; no Mac host. |
 | Perspective correction | Deliberately absent: the detector exposes axis-aligned line boxes, not the four page corners, so a warp would be applied to a guessed quad. The lighting half is covered by illumination flattening. |

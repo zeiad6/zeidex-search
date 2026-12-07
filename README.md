@@ -161,16 +161,24 @@ inline instead of being clamped behind your back.
 
 ### Startup
 
-**Settings → Startup** adds one entry to the operating system's own login list:
-the `HKCU\…\Run` value on Windows, an XDG autostart file on Linux, or a per-user
-LaunchAgent on macOS. The app starts hidden in the tray, so signing in costs no
-window and the launcher is one <kbd>Alt</kbd>+<kbd>Space</kbd> away.
+**Settings → Startup** controls one entry in the operating system's own login
+list: the `HKCU\…\Run` value on Windows, an XDG autostart file on Linux, or a
+per-user LaunchAgent on macOS. The app adds it on first launch, so it appears in
+Windows Settings → Apps → Startup (Task Manager → Startup apps), the desktop's
+startup applications, or Login Items — one entry, no service. The app starts
+hidden in the tray, so signing in costs no window and the launcher is one
+<kbd>Alt</kbd>+<kbd>Space</kbd> away.
 
 The switch is not a local flag: after every write the shell reads the entry back,
 so a policy that removes it shows as **Inactive** instead of a switch that lies.
-Disabling removes exactly the entry Zeidex created — no service, no second
-executable, no admin prompt. **Quit** from the tray releases the global shortcut
-before the process exits, so a restart never races the previous instance.
+Switching it off removes the entry and it stays off; switching it on again also
+clears a disable recorded in Windows' own startup list. An upgrade repairs a stale
+entry that points at an older copy instead of adding a second one; if you had
+switched that entry off in the system startup list, it is removed rather than
+quietly re-enabled. Disabling
+removes exactly the entry Zeidex created — no service, no second executable, no
+admin prompt. **Quit** from the tray releases the global shortcut before the
+process exits, so a restart never races the previous instance.
 
 <table>
   <tr>
@@ -373,7 +381,10 @@ make tauri-build          # release bundles for the current OS
 ```
 
 `make tauri-build` produces `.deb` + `.appimage` on Linux, `.msi` + `.nsis` on
-Windows, and `.dmg` on macOS. Nothing is committed: pushing a `v*` tag runs
+Windows, and `.dmg` on macOS. The NSIS installer offers both scopes: a normal run
+installs for the current user without a password, and running it as administrator
+installs to `Program Files` for every account (`/S /AllUsers` for silent
+deployment); the MSI is machine-wide. Nothing is committed: pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds on native runners and attaches the
 bundles to a draft release. MSI is built on Windows because WiX cannot run on
 Linux. ONNX Runtime and pdfium are staged into the bundle by that workflow; a

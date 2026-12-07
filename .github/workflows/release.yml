@@ -260,17 +260,21 @@ jobs:
           test -f "/usr/lib/Zeidex Search/models/ppocrv4_det.onnx"
           test -f "/usr/lib/Zeidex Search/lib/libonnxruntime.so"
 
-      # NSIS installs into the user profile, so it can be exercised without an
-      # administrator. A bundle that builds but does not install is not a
-      # deliverable; this is the only step in the pipeline that proves the
-      # Windows package installs, lays down both runtime DLLs, and leaves
+      # NSIS now offers both install modes: per-user, or per-machine with an
+      # administrator prompt. The silent path is pinned to `/AllUsers`, which is
+      # what "install as administrator" means here, and the assertions below
+      # prove the package really landed in Program Files and registered itself
+      # under HKLM rather than quietly falling back to the profile.
+      #
+      # A bundle that builds but does not install is not a deliverable; this is
+      # the only step in the pipeline that proves the Windows package installs,
+      # lays down both runtime DLLs, manages its startup entry, and leaves
       # nothing behind when removed.
       #
-      # The install location comes from the registry, not from a guess: the
-      # first version of this step listed three candidate folders, filtered
-      # them, and then indexed the result as if it were always an array — one
-      # surviving path became a string, `[0]` took its first character, and the
-      # search ran from `C:\`. Ask the installer where it put the files.
+      # `InstallLocation` is written with surrounding quotes, so it is trimmed
+      # before it is used as a path. (The previous version also indexed a
+      # one-item pipeline as an array; PowerShell unrolled it to a string and
+      # `[0]` took the first character, so the search ran from `C:\`.)
       - name: Install and remove the NSIS package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -281,20 +285,20 @@ jobs:
           if (-not $installer) { throw 'no NSIS installer was produced' }
           Write-Host "installer: $($installer.FullName) ($([math]::Round($installer.Length/1MB,1)) MiB)"
 
-          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S', '/AllUsers' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "silent install exited $($process.ExitCode)" }
 
           $entry = @(
-            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
             'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
             'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
           ) | Where-Object { Test-Path $_ } |
             ForEach-Object { Get-ChildItem $_ -ErrorAction SilentlyContinue } |
             ForEach-Object { Get-ItemProperty $_.PSPath } |
             Where-Object { $_.DisplayName -like 'Zeidex*' } | Select-Object -First 1
-          if (-not $entry) { throw 'the installer registered no uninstall entry' }
+          if (-not $entry) { throw 'the per-machine installer registered no HKLM uninstall entry' }
 
           $location = $entry.InstallLocation
+          if ($location) { $location = $location.Trim('"') }
           if (-not $location -and $entry.UninstallString) {
             if ($entry.UninstallString -match '^"([^"]+)"') {
               $location = Split-Path $matches[1] -Parent
@@ -304,6 +308,9 @@ jobs:
           }
           if (-not $location -or -not (Test-Path $location)) {
             throw "the uninstall entry points at no directory ($location)"
+          }
+          if ($location -notlike "$env:ProgramFiles*") {
+            throw "the per-machine install did not land in Program Files ($location)"
           }
           Write-Host "installed to: $location"
 
@@ -316,16 +323,48 @@ jobs:
             if (-not $found) { throw "$lib is missing from $location" }
           }
 
+          # The installed binary manages its own startup entry, which is what
+          # puts Zeidex in Task Manager's Startup apps list. Prove it against
+          # the installed copy, not a build-tree one.
+          $register = Start-Process -FilePath $exe.FullName -ArgumentList '--register-startup' -Wait -PassThru
+          if ($register.ExitCode -ne 0) { throw "zeidex --register-startup exited $($register.ExitCode)" }
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $runValue = (Get-ItemProperty -Path $runKey -Name 'Zeidex Search' -ErrorAction SilentlyContinue).'Zeidex Search'
+          if (-not $runValue) { throw 'the installed app did not add its startup entry' }
+          if ($runValue -notlike "*$($exe.FullName)*") {
+            throw "the startup entry does not name the installed executable ($runValue)"
+          }
+          Write-Host "startup entry: $runValue"
+
+          # Windows' own startup list (Task Manager → Startup apps, Settings →
+          # Apps → Startup) records "off" as a blob under StartupApproved\Run.
+          # Turning the app back on has to clear it, or the app would report
+          # "enabled" while the system still refuses to launch it.
+          $approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+          New-Item -Path $approvedKey -Force | Out-Null
+          Set-ItemProperty -Path $approvedKey -Name 'Zeidex Search' `
+            -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -Type Binary
+          $register = Start-Process -FilePath $exe.FullName -ArgumentList '--register-startup' -Wait -PassThru
+          if ($register.ExitCode -ne 0) { throw "zeidex --register-startup exited $($register.ExitCode) on re-enable" }
+          $approved = (Get-ItemProperty -Path $approvedKey -Name 'Zeidex Search' -ErrorAction SilentlyContinue).'Zeidex Search'
+          if ($approved) { throw 're-enabling left the entry disabled in the system startup list' }
+          Write-Host 'the startup entry re-enables a disabled OS entry'
+
           $uninstaller = Get-ChildItem -Path $location -Filter 'uninstall.exe' -Recurse -ErrorAction SilentlyContinue |
             Select-Object -First 1
           if (-not $uninstaller) { throw 'the installed tree has no uninstall.exe' }
-          Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait
+          Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S', '/AllUsers' -Wait
           for ($i = 0; $i -lt 20; $i++) {
             if (-not (Test-Path $exe.FullName)) { break }
             Start-Sleep -Seconds 1
           }
           if (Test-Path $exe.FullName) { throw 'the uninstaller left zeidex.exe behind' }
-          Write-Host "installed, verified and removed cleanly: $($exe.Name)"
+
+          # The NSIS uninstaller deletes Run\<productName>. The value name in
+          # `commands::autostart` is the product name precisely so this holds.
+          $leftover = (Get-ItemProperty -Path $runKey -Name 'Zeidex Search' -ErrorAction SilentlyContinue).'Zeidex Search'
+          if ($leftover) { throw "the uninstaller left the startup entry behind ($leftover)" }
+          Write-Host "installed, verified, registered and removed cleanly: $($exe.Name)"
 
       # The MSI is opened as an administrative image, which validates its
       # database and expands its payload without touching the machine. NSIS

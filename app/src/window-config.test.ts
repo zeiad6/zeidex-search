@@ -104,7 +104,10 @@ test("the installer artwork exists at the path the bundle config names", () => {
   const sidebar = bmpSize(nsis.sidebarImage ?? "");
   assert.deepEqual(sidebar, { width: 164, height: 314, depth: 24 });
   assert.equal(nsis.uninstallerHeaderImage, nsis.headerImage);
-  assert.equal(nsis.installMode, "currentUser");
+  // "both" keeps the no-admin per-user install and adds the administrator
+  // option: choosing it puts the app in Program Files and registers it under
+  // HKLM. "perMachine" alone would have forced every user to elevate.
+  assert.equal(nsis.installMode, "both");
   assert.ok(nsis.languages?.includes("English"));
   assert.ok(nsis.languages?.includes("Arabic"));
 });

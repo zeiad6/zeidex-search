@@ -1373,10 +1373,10 @@ export default function Settings({
                     checked={autostart.enabled}
                     onChange={(next) => void toggleAutostart(next)}
                     disabled={autostartBusy}
-                    title={t("Start Zeidex with Windows", "تشغيل Zeidex مع Windows")}
+                    title={t("Start Zeidex with your computer", "تشغيل Zeidex مع بدء تشغيل النظام")}
                     hint={t(
-                      "Adds one entry to the system's own startup list, which Windows runs at sign-in. Nothing else is installed and no service runs in the background. Turning it off removes that entry.",
-                      "يضيف مدخلاً واحداً إلى قائمة بدء التشغيل الخاصة بالنظام، يشغّله Windows عند تسجيل الدخول. لا يُثبَّت شيء آخر ولا تعمل خدمة في الخلفية. إيقافه يحذف ذلك المدخل.",
+                      "Zeidex adds one entry to the system's own startup list on first launch, and this switch is that entry: turning it off removes it, turning it back on restores it. Nothing else is installed and no service runs in the background.",
+                      "يضيف Zeidex مدخلاً واحداً إلى قائمة بدء التشغيل الخاصة بالنظام عند أول تشغيل، وهذا المفتاح هو المدخل نفسه: إيقافه يحذفه وإعادة تشغيله تعيده. لا يُثبَّت شيء آخر ولا تعمل خدمة في الخلفية.",
                     )}
                   />
                   <div className="rounded-xl border border-white/[0.07] bg-surface-2 px-3.5 py-3">

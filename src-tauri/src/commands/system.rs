@@ -1,3 +1,7 @@
+// Only the Linux `reveal_path` builds a `Path`; importing it unconditionally
+// is an unused import on Windows, where the shell suite runs clippy with
+// `-D warnings`.
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

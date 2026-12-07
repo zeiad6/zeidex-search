@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/zeiad6/zeidex-search/main/assets/brand/zeidex-hero-static.png" alt="Zeidex Search" width="780">
 </p>
 
-<h1 align="center">Zeidex Search 0.6.0 — Orientation, Per-Page Recovery &amp; Honest Cleanup</h1>
+<h1 align="center">Zeidex Search 0.6.1 — Per-Machine Install, Startup Entry &amp; the 0.6.0 Engine</h1>
 
 <p align="center">
   <b>Your files. Your machine. Your data.</b><br>
@@ -19,6 +19,67 @@
 </p>
 
 ---
+
+## What's new in 0.6.1
+
+The OCR engine is 0.6.0's, unchanged: no recognition, PDF, orientation or
+preprocessing code moved between the two tags. What moved is everything around
+it — the installer can now be run as administrator, the app joins the system
+startup list, and the release job proves both against the installed package
+instead of trusting that they work.
+
+0.6.0's release run went red on a check that release added: the Windows job
+installs the NSIS package silently, confirms that `zeidex.exe`,
+`onnxruntime.dll` and `pdfium.dll` are on disk, and removes it again. That step
+looked for the install in three candidate folders and indexed the filtered list
+with `[0]`; PowerShell unrolls a one-item result to a string, so `[0]` took the
+first character and the search started at `C:\`. The package had installed
+correctly — the check could not see it. The step now reads the install location
+from the uninstall registry entry the installer writes, trims the quotes the
+installer puts around it, and waits up to 20 s for removal instead of assuming
+five.
+
+### The installer can run as administrator
+
+0.6.0's NSIS package installed into the user profile and nowhere else. 0.6.1
+ships both modes (`installMode: "both"`):
+
+- Run it normally: per-user install, no password, `%LOCALAPPDATA%`.
+- Run it as an administrator (or right-click → Run as administrator) and pick
+  the machine-wide option: it installs to `Program Files`, registers under
+  `HKLM`, and every account sees it in the installed-apps list.
+- Silent deployment: `Zeidex.Search_0.6.1_x64-setup.exe /S /AllUsers` from an
+  elevated shell installs machine-wide; `/S` alone stays per-user. The release job
+  runs the machine-wide path and fails unless the uninstall entry is under
+  `HKLM`, `InstallLocation` is inside `Program Files`, both runtime DLLs arrived,
+  and the uninstaller removed everything again.
+
+The MSI was already per-machine; it is unchanged.
+
+### Zeidex is in the startup apps list
+
+On first launch the app adds one entry to the operating system's own startup
+list — Windows Settings → Apps → Startup (and Task Manager → Startup apps), the
+desktop's startup applications on Linux, Login Items on macOS:
+
+- One entry. No service, no second executable, no scheduled task. The switch in
+  Settings *is* that entry: turning it off removes it.
+- It stays off. The entry is only added when no config file exists, which is
+  once per user profile; a later launch repairs an entry but never re-adds one
+  the user removed.
+- Disabling it in Windows' own startup list is respected. The app reads the
+  `StartupApproved` state, so the Settings switch reports off, and switching it
+  on clears the disabled blob instead of leaving a value Windows ignores.
+- Upgrades repair instead of duplicate. A per-user 0.5.x install replaced by a
+  machine-wide 0.6.1 install leaves the old `Run` value pointing at
+  `%LOCALAPPDATA%`, where the old binary still exists; the running executable
+  rewrites the entry to itself and removes the old `Zeidex` value name, so
+  sign-in does not keep launching the old build. If that stale entry was switched
+  off in Windows' startup list, it is removed rather than rewritten — an upgrade
+  never re-enables what the user turned off.
+- `zeidex.exe --register-startup` and `zeidex.exe --unregister-startup` do the
+  same from a script without opening a window. The Windows release job runs them
+  against the installed copy, including the re-enable path.
 
 ## What's new in 0.6.0
 
@@ -103,7 +164,7 @@ libraries the installers ship. A red gate means no draft release is produced.
 
 | Gate | Result |
 | --- | --- |
-| Version | 0.6.0 in the workspace, the shell, `tauri.conf.json`, `package.json` and both lockfiles |
+| Version | 0.6.1 in the workspace, the shell, `tauri.conf.json`, `package.json` and both lockfiles |
 | Core tests | 648 passed, 0 failed, 3 ignored (52 suites) |
 | Frontend tests | 114 passed, 0 failed |
 | TypeScript + Vite build | clean |
@@ -116,8 +177,10 @@ libraries the installers ship. A red gate means no draft release is produced.
 
 The Windows runtime, the MSI/NSIS installers and GPU execution were **not**
 exercised in the arm64 Linux environment that produced this release; they are
-listed with reasons in `ENGINEERING_REPORT_0.6.0.md` § K. The Windows installers
-are built by GitHub Actions on a Windows runner and attached to the release.
+listed with reasons in `ENGINEERING_REPORT_0.6.0.md` § K. The MSI and NSIS
+installers are built, installed silently, inspected and removed by GitHub Actions
+on a Windows runner; that install was not repeated on a physical Windows desktop
+here, and GPU execution was not exercised at all.
 
 ---
 

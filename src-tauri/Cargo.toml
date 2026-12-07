@@ -1,6 +1,6 @@
 [package]
 name = "zeidex"
-version = "0.6.0"
+version = "0.6.1"
 description = "Zeidex Search — offline file search, OCR and document AI"
 edition = "2024"
 rust-version = "1.88"

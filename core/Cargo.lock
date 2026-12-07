@@ -2106,7 +2106,7 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
 name = "zeidex-answers"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "regex",
  "serde",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "zeidex-batch"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "rayon",
  "rust_xlsxwriter",
@@ -2128,14 +2128,14 @@ dependencies = [
 
 [[package]]
 name = "zeidex-calc"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "zeidex-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "globset",
  "ignore",
@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "zeidex-exporter"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "docx-rs",
  "rust_xlsxwriter",
@@ -2166,21 +2166,21 @@ dependencies = [
 
 [[package]]
 name = "zeidex-indexing"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "zeidex-matching"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "unicode-normalization",
 ]
 
 [[package]]
 name = "zeidex-models"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2190,7 +2190,7 @@ dependencies = [
 
 [[package]]
 name = "zeidex-ocr"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "zeidex-organizer"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2219,14 +2219,14 @@ dependencies = [
 
 [[package]]
 name = "zeidex-ranking"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "zeidex-indexing",
 ]
 
 [[package]]
 name = "zeidex-storage"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "zeidex-tools"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",

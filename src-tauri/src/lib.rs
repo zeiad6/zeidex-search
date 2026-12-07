@@ -56,7 +56,48 @@ pub fn report_startup_failure(message: &str) {
     }
 }
 
+/// Handles `--register-startup` and `--unregister-startup` before the GUI is
+/// built.
+///
+/// A second launch with either flag must not be swallowed by the single-instance
+/// plugin, and the installed-package gate in CI uses these flags to prove that
+/// the shipped executable manages its own startup entry without a desktop
+/// session. Returns `None` when neither flag is present; both at once is a usage
+/// error rather than a guess.
+fn handle_startup_flags() -> Option<anyhow::Result<()>> {
+    let mut register = false;
+    let mut unregister = false;
+    for argument in std::env::args().skip(1) {
+        match argument.as_str() {
+            "--register-startup" => register = true,
+            "--unregister-startup" => unregister = true,
+            _ => {}
+        }
+    }
+    if !register && !unregister {
+        return None;
+    }
+    if register && unregister {
+        return Some(Err(anyhow!(
+            "use either --register-startup or --unregister-startup, not both"
+        )));
+    }
+    Some((|| {
+        let exe = std::env::current_exe()?;
+        if !exe.is_file() {
+            return Err(anyhow!(
+                "the Zeidex executable is missing: {}",
+                exe.display()
+            ));
+        }
+        commands::autostart::set_enabled(register, &exe).map_err(anyhow::Error::msg)
+    })())
+}
+
 pub fn run() -> anyhow::Result<()> {
+    if let Some(result) = handle_startup_flags() {
+        return result;
+    }
     let app = tauri::Builder::default()
         // Registered first so a second launch exits before any other plugin
         // starts. The running instance raises its window instead: the common
@@ -74,6 +115,11 @@ pub fn run() -> anyhow::Result<()> {
             // created by AppState below, so existence has to be sampled first.
             let first_run = zeidex_engine::config_path::current()
                 .is_none_or(|resolved| !resolved.path.exists());
+            // A fresh install joins the system startup list once; later launches
+            // only repair an entry that points at an older copy (see
+            // `commands::autostart::reconcile`). `AppState` writes the config
+            // file below, so `first_run` is true exactly once per profile.
+            commands::autostart::reconcile(first_run);
             let db_path = state::resolve_db_path();
             state::prepare_onnx_runtime(app.handle());
             let models_dir = state::resolve_models_dir(app.handle());
