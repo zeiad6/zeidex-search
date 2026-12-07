@@ -380,7 +380,10 @@ Three rules decide when it is written:
   user profile. Turning the entry off therefore sticks.
 - **Later launches only repair.** An entry that points at an older copy (a
   per-user 0.5.x install replaced by a machine-wide 0.6.1 install) is rewritten
-  to the running executable; an entry the user removed is left removed.
+  to the running executable; an entry the user removed is left removed. A stale
+  entry that the user switched off in Windows' own startup list is removed rather
+  than rewritten, because rewriting the value would clear the `0x03` blob and
+  start launching at login against that choice.
 - **The Windows value name is the product name.** The NSIS uninstaller deletes
   `Run\<productName>`; any other name would survive an uninstall and launch a
   deleted executable at the next sign-in. The 0.5.x name (`Zeidex`) is removed
@@ -388,9 +391,9 @@ Three rules decide when it is written:
 
 `StartupApproved\Run\<name>` is read as part of the status: a `0x02` blob (or no
 blob at all) is enabled, `0x03`/`0x06` is disabled. `set(true)` deletes the blob
-so switching the app back on in Zeidex also re-enables it in Windows' own list;
-`repair` deliberately does not, because that would override the user's choice on
-every launch.
+so switching the app back on in Zeidex also re-enables it in Windows' own list.
+`repair` deliberately does not clear the blob: an entry the user disabled stays
+disabled, and a stale entry that is disabled is removed instead of migrated.
 
 A debug build is skipped: registering `target/debug` would put a cargo build in
 the startup list.
