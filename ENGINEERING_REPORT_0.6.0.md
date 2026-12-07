@@ -490,5 +490,27 @@ was uploaded at the same time.
 One known issue remains in the 0.6.1 binaries: on Windows the hardware
 advisor reports 0 MB of free space, because `canonicalize` returns a verbatim
 path (`\\?\C:\…`) and the disk mount is `C:\`. The pre-download space check is
-skipped as a result (`free_mb != 0` guards it). The fix is on `main`, described
-in the last row of section K; it is not part of these assets.
+skipped as a result (`free_mb != 0` guards it). 0.6.2 fixes it; see below.
+
+### 0.6.2
+
+Tag `v0.6.2` points at `1ce7956`, 0.6.1 plus the free-space fix. Its release run
+[47745049339](https://github.com/zeiad6/zeidex-search/actions/runs/47745049339)
+passed all three jobs in 22m48s — verify 10m23s, Linux bundles 4m37s, Windows
+bundles 12m20s — and the release is published and Latest:
+<https://github.com/zeiad6/zeidex-search/releases/tag/v0.6.2>.
+
+| Asset | Size (bytes) | SHA256 |
+| --- | ---: | --- |
+| `Zeidex.Search_0.6.2_x64-setup.exe` (NSIS) | 52,176,203 | `7961c2e20e7a56df7e3299c31a7a69894a0a7251ee61fba75c5c19616f30bfd6` |
+| `Zeidex.Search_0.6.2_x64_en-US.msi` | 57,335,808 | `56f1969d8b64bdaf139867575565d8abf8c85fe7a7a2c77a38892f6604b61f34` |
+| `Zeidex.Search_0.6.2_amd64.deb` | 57,982,030 | `210967aba7b3d34c9842e08af74d37f371cac38adf4d5135ac564deadfdbd377` |
+| `Zeidex.Search_0.6.2_amd64.AppImage` | 139,442,680 | `d2153099bdc9897f90e7da4e2cdc2496c4ca7d93aded539f93487ad64fe88036` |
+
+`SHA256SUMS` carries the same four lines. The Windows job repeated the
+per-machine install, the startup entry, the re-enable path and the uninstall;
+the Linux job repeated the `.deb` install. The release body matched
+`RELEASE_NOTES.md` exactly before the checksum table was appended.
+
+The 0.6.1 release remains published as a previous version. The 0.6.0 draft is
+still unpublished and superseded.
