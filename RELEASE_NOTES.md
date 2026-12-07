@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/zeiad6/zeidex-search/main/assets/brand/zeidex-hero-static.png" alt="Zeidex Search" width="780">
 </p>
 
-<h1 align="center">Zeidex Search 0.6.1 — Per-Machine Install, Startup Entry &amp; the 0.6.0 Engine</h1>
+<h1 align="center">Zeidex Search 0.6.2 — Per-Machine Install, Startup Entry &amp; a Windows Free-Space Fix</h1>
 
 <p align="center">
   <b>Your files. Your machine. Your data.</b><br>
@@ -19,6 +19,38 @@
 </p>
 
 ---
+
+## What's new in 0.6.2
+
+One fix, Windows only: the hardware advisor reported 0 MB of free disk, and the
+pre-download check that refuses a model pack larger than the volume was skipped.
+
+`free_space_mb` canonicalizes the path before matching it against the disks'
+mount points. On Windows `canonicalize` returns a verbatim path (`\\?\C:\…`),
+whose prefix is not the `C:\` a disk reports, so no mount matched and the
+function returned 0. Zero means "could not measure" to the advisor, and
+`free_mb != 0` is what guards the download check. The verbatim marker is now
+stripped — drive and UNC forms — before the comparison, and the helper has tests
+that run on every host.
+
+Nothing else moved: the OCR engine, the PDF pipeline, the installer scopes and
+the startup entry are 0.6.1's. The Windows release job still installs
+per-machine, proves the startup entry and its re-enable path, and uninstalls.
+
+### Verified in this release
+
+The engine did not change, so its accuracy and performance figures are 0.6.0's
+(see below). The gates for this patch:
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --check` | clean |
+| `cargo clippy --all-targets -- -D warnings` | clean |
+| Shell unit tests | **97 passed**, 0 failed |
+| Frontend tests | **114 passed**, 0 failed |
+| Core suites | unchanged code; not re-measured for this patch |
+| Windows module, MSVC target | `check` and `clippy -D warnings` clean |
+| Windows package | installed per-machine, startup entry registered and re-enabled, uninstalled — in the release run |
 
 ## What's new in 0.6.1
 
