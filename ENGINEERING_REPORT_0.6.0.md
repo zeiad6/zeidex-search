@@ -414,6 +414,7 @@ Listed with the reason, not as done:
 | Very large documents | The benchmark covers the shipped fixtures (one and two pages) and one five-page file; a 200-page file was not run end-to-end here. The page loop is bounded and streaming, but "works at 200 pages" is not measured. |
 | Code signing | No signing certificate; installers are unsigned. |
 | Retry-a-page inside the running desktop shell | The frontend logic has unit tests and the payload types are shared, but the Tauri command path was not driven against a real failed page in a GUI session here. |
+| Windows unit tests in the release gate | `release.yml` builds and executes the Windows package but runs the shell unit suite only on Ubuntu; `ci.yml` runs that suite on `windows-latest` for pull requests, not for a tag. That gap let a real defect reach the published 0.6.1 binary: `free_space_mb` canonicalizes the path, Windows returns `\\?\C:\…`, and the component-wise `starts_with("C:\\")` matched no disk, so the hardware advisor reported 0 free space and the pre-download check was skipped. The Windows unit suite on a dependency pull request found it after the tag. The fix — strip the verbatim marker, with tests for drive and UNC forms — is on `main` and is not in the 0.6.1 binaries. |
 
 ## L. GitHub release
 
@@ -463,3 +464,9 @@ environment limit. The body it actually set matched `RELEASE_NOTES.md` exactly
 (`diff` reported no difference), so nothing was truncated; the checksum table was
 appended to the published body after that comparison, and the `SHA256SUMS` asset
 was uploaded at the same time.
+
+One known issue remains in the 0.6.1 binaries: on Windows the hardware
+advisor reports 0 MB of free space, because `canonicalize` returns a verbatim
+path (`\\?\C:\…`) and the disk mount is `C:\`. The pre-download space check is
+skipped as a result (`free_mb != 0` guards it). The fix is on `main`, described
+in the last row of section K; it is not part of these assets.

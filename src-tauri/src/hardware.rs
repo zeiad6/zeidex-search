@@ -5,7 +5,7 @@
 //! number. The classification and the recommendation are pure functions in
 //! `zeidex-models`; this module only fills their input.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 use zeidex_models::DeviceProfile;
@@ -85,7 +85,7 @@ pub fn free_space_mb(path: &Path) -> u64 {
             return 0;
         }
     }
-    let probe = probe.canonicalize().unwrap_or(probe);
+    let probe = without_verbatim_prefix(probe.canonicalize().unwrap_or(probe));
     let Ok(disks) = Disks::new_with_refreshed_list() else {
         return 0;
     };
@@ -100,6 +100,27 @@ pub fn free_space_mb(path: &Path) -> u64 {
         }
     }
     best.map(|(_, bytes)| bytes / (1024 * 1024)).unwrap_or(0)
+}
+
+/// Drops the Windows verbatim marker from a canonical path.
+///
+/// `std::fs::canonicalize` returns `\\?\C:\…` on Windows, whose prefix is not
+/// the `C:\` a disk reports as its mount point, so a component-wise
+/// `starts_with` would match no disk and free space would read as `0`. UNC
+/// paths have the same marker in the form `\\?\UNC\server\share`; they are
+/// returned as `\\server\share`. Every other path is unchanged, so this is a
+/// no-op on Linux and macOS.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
 }
 
 /// Resident memory of this process in MiB, for the benchmark's memory figure.
@@ -209,6 +230,32 @@ mod tests {
             "sysinfo should read installed RAM on every supported platform"
         );
         assert!(profile.available_ram_mb <= profile.total_ram_mb);
+    }
+
+    #[test]
+    fn a_windows_verbatim_path_loses_its_marker() {
+        // `canonicalize` returns `\\?\C:\…` on Windows; the disk reports `C:\`,
+        // so the marker has to go or no mount point matches.
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(
+                r"\\?\C:\Users\runneradmin\AppData\Local\Temp"
+            )),
+            PathBuf::from(r"C:\Users\runneradmin\AppData\Local\Temp")
+        );
+        // A UNC share is `\\?\UNC\server\share`, not a disk letter.
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\tmp")),
+            PathBuf::from(r"\\server\share\tmp")
+        );
+        // Unix paths and already-normal Windows paths are untouched.
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from("/home/u/tmp")),
+            PathBuf::from("/home/u/tmp")
+        );
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(r"C:\Temp")),
+            PathBuf::from(r"C:\Temp")
+        );
     }
 
     #[test]
