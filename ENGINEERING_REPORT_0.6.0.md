@@ -417,4 +417,49 @@ Listed with the reason, not as done:
 
 ## L. GitHub release
 
-PENDING
+Tag `v0.6.1` points at `f9db3259a5620415ced80b8c4654ebc87a0bca20`. Pushing it ran
+[release run 47738658087](https://github.com/zeiad6/zeidex-search/actions/runs/47738658087)
+in 21m20s, and all three jobs passed:
+
+| Job | Time | Result |
+| --- | --- | --- |
+| Verify the tagged commit | 7m38s | format, clippy, the core suites with the real models, the shell suite and the frontend suite |
+| Linux bundles | 5m22s | built `.deb` + AppImage, installed the `.deb` on `ubuntu-22.04`, checked the package state and the desktop entry |
+| Windows bundles | 13m37s | built MSI + NSIS, installed per-machine, proved the startup entry and the re-enable path, uninstalled |
+
+The release is published, not a draft, and is the repository's Latest:
+<https://github.com/zeiad6/zeidex-search/releases/tag/v0.6.1>.
+
+| Asset | Size (bytes) | SHA256 |
+| --- | ---: | --- |
+| `Zeidex.Search_0.6.1_x64-setup.exe` (NSIS) | 52,196,907 | `cf992f1052af5522dcbcde3c1f21e610957cf4aa40a2fff211ebf85511df6a40` |
+| `Zeidex.Search_0.6.1_x64_en-US.msi` | 57,339,904 | `853ae1f7441df00717bc288798de7177d5db6d6eda00b66b0e58e37b4440a3de` |
+| `Zeidex.Search_0.6.1_amd64.deb` | 57,986,686 | `8d1a6f2fa5c278ef004ed4802d3b18e566ca5704b2d6ea42c8ec7106a727df0a` |
+| `Zeidex.Search_0.6.1_amd64.AppImage` | 139,418,104 | `eda58404062127fc582e38b49901a35909688a3026cc55145888e8996e3ffecc` |
+
+`SHA256SUMS` is attached with the same four lines, and GitHub's own asset
+metadata (`digest`) agrees with them. The digests were taken from that metadata
+after the assets were uploaded; no asset was rebuilt locally, so they describe
+exactly the bytes a download receives.
+
+Evidence from the Windows job, quoted from its log:
+
+```text
+installed to: C:\Program Files\Zeidex Search
+startup entry: "C:\Program Files\Zeidex Search\zeidex.exe" --autostart
+the startup entry re-enables a disabled OS entry
+installed, verified, registered and removed cleanly: zeidex.exe
+```
+
+The Linux job's package manager reported `Status: install ok installed` and
+`Version: 0.6.1`.
+
+The 0.6.0 draft was left unpublished. Its run failed on the PowerShell
+`InstallLocation` check — the package itself installed — and 0.6.1 supersedes it
+with that check fixed and the per-machine and startup gates added.
+
+The publish step warned that the release body exceeds the action's 32,766-character
+environment limit. The body it actually set matched `RELEASE_NOTES.md` exactly
+(`diff` reported no difference), so nothing was truncated; the checksum table was
+appended to the published body after that comparison, and the `SHA256SUMS` asset
+was uploaded at the same time.
