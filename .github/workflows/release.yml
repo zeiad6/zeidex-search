@@ -265,6 +265,12 @@ jobs:
       # deliverable; this is the only step in the pipeline that proves the
       # Windows package installs, lays down both runtime DLLs, and leaves
       # nothing behind when removed.
+      #
+      # The install location comes from the registry, not from a guess: the
+      # first version of this step listed three candidate folders, filtered
+      # them, and then indexed the result as if it were always an array — one
+      # surviving path became a string, `[0]` took its first character, and the
+      # search ran from `C:\`. Ask the installer where it put the files.
       - name: Install and remove the NSIS package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -278,29 +284,48 @@ jobs:
           $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "silent install exited $($process.ExitCode)" }
 
-          $roots = @(
-            (Join-Path $env:LOCALAPPDATA 'Zeidex Search'),
-            (Join-Path $env:PROGRAMFILES 'Zeidex Search'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Zeidex Search')
-          ) | Where-Object { $_ -and (Test-Path $_) }
-          if (-not $roots) { throw 'silent install created no application directory' }
-          $root = $roots[0]
-          Write-Host "installed to: $root"
+          $entry = @(
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+          ) | Where-Object { Test-Path $_ } |
+            ForEach-Object { Get-ChildItem $_ -ErrorAction SilentlyContinue } |
+            ForEach-Object { Get-ItemProperty $_.PSPath } |
+            Where-Object { $_.DisplayName -like 'Zeidex*' } | Select-Object -First 1
+          if (-not $entry) { throw 'the installer registered no uninstall entry' }
 
-          $exe = Get-ChildItem $root -Filter 'zeidex.exe' -Recurse | Select-Object -First 1
-          if (-not $exe) { throw 'the installed tree has no zeidex.exe' }
-          foreach ($lib in 'onnxruntime.dll', 'pdfium.dll') {
-            if (-not (Get-ChildItem $root -Filter $lib -Recurse | Select-Object -First 1)) {
-              throw "$lib is missing from the installed tree"
+          $location = $entry.InstallLocation
+          if (-not $location -and $entry.UninstallString) {
+            if ($entry.UninstallString -match '^"([^"]+)"') {
+              $location = Split-Path $matches[1] -Parent
+            } else {
+              $location = Split-Path $entry.UninstallString -Parent
             }
           }
+          if (-not $location -or -not (Test-Path $location)) {
+            throw "the uninstall entry points at no directory ($location)"
+          }
+          Write-Host "installed to: $location"
 
-          $uninstaller = Get-ChildItem $root -Filter 'uninstall.exe' -Recurse | Select-Object -First 1
+          $exe = Get-ChildItem -Path $location -Filter 'zeidex.exe' -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $exe) { throw "no zeidex.exe under $location" }
+          foreach ($lib in 'onnxruntime.dll', 'pdfium.dll') {
+            $found = Get-ChildItem -Path $location -Filter $lib -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if (-not $found) { throw "$lib is missing from $location" }
+          }
+
+          $uninstaller = Get-ChildItem -Path $location -Filter 'uninstall.exe' -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
           if (-not $uninstaller) { throw 'the installed tree has no uninstall.exe' }
           Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait
-          Start-Sleep -Seconds 5
+          for ($i = 0; $i -lt 20; $i++) {
+            if (-not (Test-Path $exe.FullName)) { break }
+            Start-Sleep -Seconds 1
+          }
           if (Test-Path $exe.FullName) { throw 'the uninstaller left zeidex.exe behind' }
-          Write-Host 'installed, verified and removed cleanly'
+          Write-Host "installed, verified and removed cleanly: $($exe.Name)"
 
       # The MSI is opened as an administrative image, which validates its
       # database and expands its payload without touching the machine. NSIS
