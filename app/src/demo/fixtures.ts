@@ -20,6 +20,10 @@ export const SAMPLE_PAGE: PageResult = {
   "width": 1240,
   "height": 1600,
   "text": "AL NOOR TRADING CO.\nINVOICE 2026-014\nTotal due 3,030.00 SAR",
+  "source": "ocr",
+  "rotation_degrees": 0,
+  "preprocess": [],
+  "error": null,
   "layout": {
     "width": 1240,
     "height": 1600,

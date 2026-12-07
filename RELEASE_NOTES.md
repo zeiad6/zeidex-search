@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/zeiad6/zeidex-search/main/assets/brand/zeidex-hero-static.png" alt="Zeidex Search" width="780">
 </p>
 
-<h1 align="center">Zeidex Search 0.5.0 — UI Polish, Theming, Autostart &amp; Index Exclusions</h1>
+<h1 align="center">Zeidex Search 0.6.0 — Orientation, Per-Page Recovery &amp; Honest Cleanup</h1>
 
 <p align="center">
   <b>Your files. Your machine. Your data.</b><br>
@@ -17,6 +17,107 @@
   <img alt="OCR tiers" src="https://img.shields.io/badge/models-3%20tiers-2d3748?style=flat-square">
   <img alt="Licence" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-2d3748?style=flat-square">
 </p>
+
+---
+
+## What's new in 0.6.0
+
+0.5.0 finished the shell. 0.6.0 is about the pages the shell opens: the ones that
+arrive upside down, photographed under a desk lamp, or damaged in the middle of a
+200-page file. Nothing here replaces a model that worked; the recognition numbers
+are unchanged on purpose.
+
+### A page is turned before it is read
+
+A sideways page used to be a bad OCR result. Now it is a rotation:
+
+- **Two opinions, one decision.** A whole-page classifier
+  (PP-LCNet_x1_0_doc_ori, downloaded by `scripts/fetch_models.sh`, optional) and
+  a line-structure heuristic both look at the page. The model is trusted at
+  **0.85** confidence or better; the heuristic must see at least **0.25** line
+  structure before it is allowed to rotate anything.
+- **A refusal is a feature.** A blank sheet, a solid block of ink and a photo of
+  a wall have no direction. They are left exactly as they are, because a
+  confident wrong rotation is worse than no rotation.
+- **All four right angles.** On the real `table.png` fixture the model scores
+  0.926 / 0.897 / 0.925 / 0.921 for 0° / turned-90° / 180° / turned-270°, and the
+  heuristic recovers every right angle of `arabic_lines.png` on its own. A
+  sideways phone photo (`photo-table.jpg`, EXIF orientation 6) is read upright in
+  `photo_smoke`.
+- The rotation that was applied is reported on the page, so the preview and the
+  region boxes are drawn in the same frame as the text.
+
+### One broken page no longer breaks the document
+
+Every page now carries where its text came from, what was done to the pixels, and
+— if it failed — why:
+
+- `source` is `native_text`, `ocr`, `document` or `empty`; `empty` means this one
+  page failed and the rest did not.
+- The Studio marks a failed page in the page selector, states the reason, and
+  offers **Retry this page**. The retry replaces that page in place; it does not
+  re-run the document, and it cannot duplicate a page.
+- The exporter still writes the pages that succeeded, in order. A 200-page scan
+  with one torn page loses one page, not the file.
+
+### Preprocessing has to justify itself
+
+Pixel work can help a bad scan and quietly hurt a good one, so every step is
+gated on a measurement taken at full resolution:
+
+| Step | Runs only when |
+| --- | --- |
+| Upscale | the long side is under 900 px (or under 1600 px) |
+| Illumination flattening | the paper level varies by 9 % or more across the page |
+| Denoise | isolated specks cover 0.12 % of the page |
+| Contrast stretch | the 2nd–98th percentile range is under 110 levels |
+| Sharpen | the mean edge gradient on ink is under 46 |
+| Deskew | the estimated tilt is 0.5° or more |
+
+A clean scan therefore comes back **byte-identical**, with an empty step list; a
+blank page or a photo is refused outright. `PreprocessConfig::off()` is a proven
+no-op. Perspective correction is deliberately absent: the detector exposes
+axis-aligned line boxes, not the page's four corners, and warping on a guessed
+quad would distort exactly the pages it claims to help.
+
+**Result:** the Arabic corpus scores **CER 0.60 %, WER 3.45 %** through the
+default pipeline with preprocessing enabled — the same numbers as 0.4.0, when
+this layer did not exist. The table fixture still reads 12/12 cells exactly.
+
+### GPU is used when it works, and never assumed
+
+The execution-provider selection now reports whether a GPU was actually chosen.
+If a GPU session cannot be created (missing driver, unsupported device), model
+loading retries once on CPU instead of failing the open. A broken driver costs
+speed, not the feature.
+
+### The release gate
+
+`release.yml` gained a `verify` job that runs before either bundle: format,
+clippy with `unwrap`/`expect` denied in production paths, the workspace suite, the
+frontend suite, the production frontend build, and the real-model OCR tests —
+Arabic, orientation, multipage PDF, photo and export — against the same runtime
+libraries the installers ship. A red gate means no draft release is produced.
+
+### Verified in this release
+
+| Gate | Result |
+| --- | --- |
+| Version | 0.6.0 in the workspace, the shell, `tauri.conf.json`, `package.json` and both lockfiles |
+| Core tests | 648 passed, 0 failed, 3 ignored (52 suites) |
+| Frontend tests | 114 passed, 0 failed |
+| TypeScript + Vite build | clean |
+| Clippy + rustfmt | clean, 0 warnings |
+| Arabic corpus (CER / WER) | 0.60 % / 3.45 % — unchanged with preprocessing on |
+| Orientation, real model | all four right angles, 0.897–0.926 confidence |
+| Orientation, heuristic | all four right angles, no model needed |
+| Multipage PDF | native and scanned pages merged in order, no duplicates |
+| Degraded photos | 12/12 cells clean, low contrast, dim, blur and JPEG q45; 11/12 under sensor noise; 10/12 on the phone photo |
+
+The Windows runtime, the MSI/NSIS installers and GPU execution were **not**
+exercised in the arm64 Linux environment that produced this release; they are
+listed with reasons in `ENGINEERING_REPORT_0.6.0.md` § K. The Windows installers
+are built by GitHub Actions on a Windows runner and attached to the release.
 
 ---
 

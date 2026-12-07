@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/models
-          key: ocr-models-${{ hashFiles('third_party/models/SHA256SUMS') }}
+          key: ocr-models-${{ hashFiles('scripts/fetch_models.sh') }}
 
       - name: Download models
         run: ./scripts/fetch_models.sh
@@ -105,15 +105,21 @@ jobs:
           ZEIDEX_TEST_IMAGE: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/table.png
           ZEIDEX_TEST_ARABIC_IMAGE: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/arabic_lines.png
           ZEIDEX_TEST_TABLE_IMAGE: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/table.png
+          ZEIDEX_TEST_PHOTO: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/photo-table.jpg
           ZEIDEX_TEST_PDF: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/table.pdf
         run: |
           # The lib tests include the shared-ONNX-environment case, which only
           # means something on a runner that actually has the runtime staged.
           cargo test --manifest-path core/Cargo.toml -p zeidex-ocr --lib
+          # `orientation_smoke` is the gate on the optional PP-LCNet page
+          # classifier: it turns a real page through all four right angles and
+          # requires the model to name each one with confidence above the
+          # production threshold. Without `doc_ori.onnx` the test skips.
           cargo test --manifest-path core/Cargo.toml -p zeidex-ocr \
             --test ocr_smoke --test layout_smoke --test table_smoke --test ocr_accuracy \
             --test arabic_smoke --test arabic_cer --test pdf_smoke \
-            --test pdf_native_text --test pdf_lifecycle
+            --test pdf_native_text --test pdf_lifecycle --test orientation_smoke \
+            --test photo_smoke --test photo_quality
           cargo test --manifest-path core/Cargo.toml -p zeidex-exporter \
             --test export ocr_output_exports_to_word_and_excel
 
@@ -180,6 +186,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -193,6 +201,27 @@ jobs:
       - name: Build frontend
         run: npm run build
         working-directory: app
+
+      - name: Frontend unit tests
+        run: npm test
+        working-directory: app
+
+      # This job used to stop at `cargo check`, which only type-checks. These
+      # are the same gates as Linux, run on Windows, because the defects they
+      # catch are platform-shaped: path separators, file locking, `cfg(windows)`
+      # branches that no Linux runner ever compiles into a test binary.
+      - name: Format and clippy (Windows)
+        run: |
+          cargo fmt --all --manifest-path core/Cargo.toml -- --check
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          cargo clippy --workspace --lib --manifest-path core/Cargo.toml -- -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Core workspace tests (Windows)
+        run: cargo test --workspace --manifest-path core/Cargo.toml
+
+      - name: Shell unit tests (Windows)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Check shell
         run: cargo check --manifest-path src-tauri/Cargo.toml

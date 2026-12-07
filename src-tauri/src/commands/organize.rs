@@ -285,7 +285,7 @@ pub fn export_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeidex_ocr::{BBox, PageLayout, Region, TableCell, TableStructure};
+    use zeidex_ocr::{BBox, PageLayout, PageSource, Region, TableCell, TableStructure};
 
     fn text_page(index: usize, text: &str) -> PageResult {
         PageResult {
@@ -304,6 +304,10 @@ mod tests {
                 }],
             },
             text: text.to_string(),
+            source: PageSource::Ocr,
+            rotation_degrees: 0,
+            preprocess: Vec::new(),
+            error: None,
         }
     }
 
@@ -340,6 +344,10 @@ mod tests {
                 ],
             },
             text: format!("بطاقة تحقيق الشخصية\nالاسم: {name}\nالرقم القومي: {national_id}"),
+            source: PageSource::Ocr,
+            rotation_degrees: 0,
+            preprocess: Vec::new(),
+            error: None,
         }
     }
 
@@ -407,6 +415,10 @@ mod tests {
                 ],
             },
             text: "Report".to_string(),
+            source: PageSource::Ocr,
+            rotation_degrees: 0,
+            preprocess: Vec::new(),
+            error: None,
         }
     }
 
@@ -432,6 +444,10 @@ mod tests {
                 regions: Vec::new(),
             },
             text: "Alpha\n\nBeta".to_string(),
+            source: PageSource::Ocr,
+            rotation_degrees: 0,
+            preprocess: Vec::new(),
+            error: None,
         };
         let document = zeidex_organizer::organize(&source_document(&[page]));
         assert_eq!(document.blocks.len(), 2);

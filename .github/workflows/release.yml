@@ -16,8 +16,128 @@ env:
   PDFIUM_TAG: chromium%2F8165
 
 jobs:
+  # A tag is a promise that the code in it was tested. This job repeats the
+  # checks that matter before any installer is built: formatting, lints, the
+  # unit suite, the frontend suite, and the real-model OCR tests on real
+  # fixtures with the same runtime libraries the bundles ship. The bundles wait
+  # on it, so a red gate means no draft release.
+  verify:
+    name: Verify the tagged commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Format
+        run: cargo fmt --all --manifest-path core/Cargo.toml -- --check
+
+      - name: Clippy (production paths deny unwrap/expect)
+        run: >-
+          cargo clippy --workspace --lib --manifest-path core/Cargo.toml
+          -- -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Rust unit and integration tests
+        run: cargo test --workspace --manifest-path core/Cargo.toml
+
+      - name: Cache models
+        uses: actions/cache@v4
+        with:
+          path: third_party/models
+          key: ocr-models-${{ hashFiles('scripts/fetch_models.sh') }}
+
+      - name: Download models
+        run: ./scripts/fetch_models.sh
+
+      - name: Verify model checksums
+        run: sha256sum -c third_party/models/SHA256SUMS
+
+      - name: Install ONNX Runtime
+        run: |
+          curl -fsSL -o /tmp/ort.nupkg \
+            "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/${ORT_VERSION}"
+          unzip -q /tmp/ort.nupkg 'runtimes/linux-x64/native/libonnxruntime.so' -d /tmp/ort
+          echo "ORT_DYLIB_PATH=/tmp/ort/runtimes/linux-x64/native/libonnxruntime.so" >> "$GITHUB_ENV"
+
+      - name: Install pdfium
+        run: |
+          curl -fsSL -o /tmp/pdfium.tgz \
+            "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}/pdfium-linux-x64.tgz"
+          tar -xzf /tmp/pdfium.tgz -C /tmp
+          echo "ZEIDEX_TEST_PDFIUM_LIB=/tmp/lib/libpdfium.so" >> "$GITHUB_ENV"
+
+      - name: Real-model OCR, Arabic, orientation, photo and PDF tests
+        env:
+          ZEIDEX_TEST_MODELS_DIR: ${{ github.workspace }}/third_party/models
+          ZEIDEX_TEST_IMAGE: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/table.png
+          ZEIDEX_TEST_ARABIC_IMAGE: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/arabic_lines.png
+          ZEIDEX_TEST_TABLE_IMAGE: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/table.png
+          ZEIDEX_TEST_PHOTO: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/photo-table.jpg
+          ZEIDEX_TEST_PDF: ${{ github.workspace }}/core/ocr_engine/tests/fixtures/table.pdf
+        run: |
+          cargo test --manifest-path core/Cargo.toml -p zeidex-ocr --lib
+          cargo test --manifest-path core/Cargo.toml -p zeidex-ocr \
+            --test ocr_smoke --test layout_smoke --test table_smoke --test ocr_accuracy \
+            --test arabic_smoke --test arabic_cer --test pdf_smoke \
+            --test pdf_native_text --test pdf_lifecycle --test orientation_smoke \
+            --test photo_smoke --test photo_quality
+          cargo test --manifest-path core/Cargo.toml -p zeidex-exporter \
+            --test export ocr_output_exports_to_word_and_excel
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: app
+
+      - name: Frontend unit tests
+        run: npm test
+        working-directory: app
+
+      - name: Frontend production build
+        run: npm run build
+        working-directory: app
+
+      # A tag is cut from a commit that may never have seen a pull request, and
+      # ci.yml only runs on pull requests. Without these three steps the shell's
+      # own suite would not run on the tagged commit at all, and the bundle jobs
+      # would compile it without testing it.
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Format and clippy the shell
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets \
+            -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Shell unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
   bundle:
     name: ${{ matrix.name }} bundles
+    needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -139,6 +259,65 @@ jobs:
           test -x /usr/bin/zeidex
           test -f "/usr/lib/Zeidex Search/models/ppocrv4_det.onnx"
           test -f "/usr/lib/Zeidex Search/lib/libonnxruntime.so"
+
+      # NSIS installs into the user profile, so it can be exercised without an
+      # administrator. A bundle that builds but does not install is not a
+      # deliverable; this is the only step in the pipeline that proves the
+      # Windows package installs, lays down both runtime DLLs, and leaves
+      # nothing behind when removed.
+      - name: Install and remove the NSIS package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe |
+            Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $installer) { throw 'no NSIS installer was produced' }
+          Write-Host "installer: $($installer.FullName) ($([math]::Round($installer.Length/1MB,1)) MiB)"
+
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "silent install exited $($process.ExitCode)" }
+
+          $roots = @(
+            (Join-Path $env:LOCALAPPDATA 'Zeidex Search'),
+            (Join-Path $env:PROGRAMFILES 'Zeidex Search'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Zeidex Search')
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if (-not $roots) { throw 'silent install created no application directory' }
+          $root = $roots[0]
+          Write-Host "installed to: $root"
+
+          $exe = Get-ChildItem $root -Filter 'zeidex.exe' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'the installed tree has no zeidex.exe' }
+          foreach ($lib in 'onnxruntime.dll', 'pdfium.dll') {
+            if (-not (Get-ChildItem $root -Filter $lib -Recurse | Select-Object -First 1)) {
+              throw "$lib is missing from the installed tree"
+            }
+          }
+
+          $uninstaller = Get-ChildItem $root -Filter 'uninstall.exe' -Recurse | Select-Object -First 1
+          if (-not $uninstaller) { throw 'the installed tree has no uninstall.exe' }
+          Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 5
+          if (Test-Path $exe.FullName) { throw 'the uninstaller left zeidex.exe behind' }
+          Write-Host 'installed, verified and removed cleanly'
+
+      # The MSI is opened as an administrative image, which validates its
+      # database and expands its payload without touching the machine. NSIS
+      # above proves installation; this proves the MSI is not a broken file.
+      - name: Extract and inspect the MSI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Get-ChildItem src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1
+          if (-not $msi) { throw 'no MSI was produced' }
+          $target = Join-Path $env:RUNNER_TEMP 'msi-extract'
+          $process = Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$target`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "administrative install exited $($process.ExitCode)" }
+          $exe = Get-ChildItem $target -Filter 'zeidex.exe' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'the MSI payload has no zeidex.exe' }
+          Write-Host "MSI payload extracted: $($exe.FullName)"
 
       # tauri-action already attached the pre-repair deb to the draft release;
       # replace it so the published artifact is the installable one.

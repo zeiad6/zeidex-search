@@ -7,7 +7,8 @@
 
 use zeidex_exporter::{docx, xlsx};
 use zeidex_ocr::{
-    BBox, PageLayout, PageResult, Region, RegionKind, TableCell, TableStructure, extract_document,
+    BBox, PageLayout, PageResult, PageSource, Region, RegionKind, TableCell, TableStructure,
+    extract_document,
 };
 
 fn table() -> TableStructure {
@@ -78,6 +79,10 @@ fn page(index: usize, title: &str) -> PageResult {
             ],
         },
         text: title.to_string(),
+        source: PageSource::Ocr,
+        rotation_degrees: 0,
+        preprocess: Vec::new(),
+        error: None,
     }
 }
 

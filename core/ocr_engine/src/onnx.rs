@@ -32,6 +32,9 @@ pub struct ModelPaths {
     /// Structure-token class list for the table model. Optional: when absent the
     /// built-in PP-StructureV2 list is used, so an older model folder still runs.
     pub table_dict: PathBuf,
+    /// Document-orientation classifier (PP-LCNet_x1_0_doc_ori). Optional: when
+    /// absent the pipeline uses the model-free heuristic only.
+    pub doc_ori: PathBuf,
     /// True when the Arabic recognizer emits glyphs in visual (page) order
     /// rather than logical order. PP-OCRv4 emits logical order; the v5 mobile
     /// Arabic recognizer emits visual order, which [`crate::bidi::visual_to_logical`]
@@ -54,6 +57,7 @@ impl ModelPaths {
             layout: dir.join("ppstructurev2_layout.onnx"),
             table: dir.join("slanet_table.onnx"),
             table_dict: dir.join("table_structure_dict.txt"),
+            doc_ori: dir.join("doc_ori.onnx"),
             rec_ar_visual: false,
             rec_en_visual: false,
         }
@@ -108,6 +112,9 @@ pub struct ModelSet {
     pub rec_ar: Mutex<Session>,
     pub layout: Mutex<Session>,
     pub table: Mutex<Session>,
+    /// Optional: absent when `doc_ori.onnx` was not downloaded, which is a
+    /// supported configuration.
+    pub doc_ori: Option<Mutex<Session>>,
     pub dict_en: Dictionary,
     pub dict_ar: Dictionary,
     pub table_dict: StructureDict,
@@ -118,15 +125,24 @@ pub struct ModelSet {
 
 /// Execution-provider fallback: CUDA, then DirectML, then CPU. The GPU features
 /// are opt-in cargo features; without them the CPU provider is always used.
-pub fn execution_providers() -> Vec<ExecutionProviderDispatch> {
+///
+/// The flag says whether the first entry is a GPU provider. A provider can be
+/// advertised as available and still fail to create a session — a half-installed
+/// driver, a container without the device nodes — so the caller uses the flag to
+/// retry once on CPU instead of taking OCR down.
+pub fn execution_providers() -> (Vec<ExecutionProviderDispatch>, bool) {
     #[cfg(feature = "cuda")]
     if ort::ep::CUDA::is_available().unwrap_or(false) {
-        return vec![ort::ep::CUDA::default().build()];
+        return (vec![ort::ep::CUDA::default().build()], true);
     }
     #[cfg(feature = "directml")]
     if ort::ep::DirectML::is_available().unwrap_or(false) {
-        return vec![ort::ep::DirectML::default().build()];
+        return (vec![ort::ep::DirectML::default().build()], true);
     }
+    (cpu_providers(), false)
+}
+
+fn cpu_providers() -> Vec<ExecutionProviderDispatch> {
     vec![CPU::default().build()]
 }
 
@@ -162,9 +178,10 @@ fn environment() -> OcrResult<ort::environment::Environment> {
     // loaded, and a missing `libonnxruntime.so` must surface as "OCR is
     // unavailable", not as a panic that takes the caller with it.
     let built = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (providers, _) = execution_providers();
         ort::init()
             .with_name("zeidex-ocr")
-            .with_execution_providers(execution_providers())
+            .with_execution_providers(providers)
             .build()
     })) {
         Ok(Ok(environment)) => environment,
@@ -193,6 +210,16 @@ fn environment() -> OcrResult<ort::environment::Environment> {
 /// `pthread_setaffinity_np`, which fails in containers and on Android with
 /// "Specify the number of threads explicitly so the affinity is not set".
 fn intra_threads() -> usize {
+    // An explicit override exists because the right number is a property of the
+    // machine, not of this code, and because it is the knob the benchmark
+    // sweeps. It is read once per session, never per inference.
+    if let Some(value) = std::env::var("ZEIDEX_ORT_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| (1..=32).contains(value))
+    {
+        return value;
+    }
     let cores = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1);
@@ -212,12 +239,19 @@ pub fn load_models(paths: &ModelPaths) -> OcrResult<ModelSet> {
 
     let environment = environment()?;
 
-    let providers = execution_providers();
-    let det = load_session(&environment, &paths.det, &providers)?;
-    let rec_en = load_session(&environment, &paths.rec_en, &providers)?;
-    let rec_ar = load_session(&environment, &paths.rec_ar, &providers)?;
-    let layout = load_session(&environment, &paths.layout, &providers)?;
-    let table = load_session(&environment, &paths.table, &providers)?;
+    let (providers, gpu) = execution_providers();
+    let det = load_session(&environment, &paths.det, &providers, gpu)?;
+    let rec_en = load_session(&environment, &paths.rec_en, &providers, gpu)?;
+    let rec_ar = load_session(&environment, &paths.rec_ar, &providers, gpu)?;
+    let layout = load_session(&environment, &paths.layout, &providers, gpu)?;
+    let table = load_session(&environment, &paths.table, &providers, gpu)?;
+    // Orientation is an improvement, not a requirement: a missing file is the
+    // bundled configuration, and a corrupt one must not take OCR down with it.
+    let doc_ori = if paths.doc_ori.is_file() {
+        load_session(&environment, &paths.doc_ori, &providers, gpu).ok()
+    } else {
+        None
+    };
 
     Ok(ModelSet {
         det: Mutex::new(det),
@@ -225,6 +259,7 @@ pub fn load_models(paths: &ModelPaths) -> OcrResult<ModelSet> {
         rec_ar: Mutex::new(rec_ar),
         layout: Mutex::new(layout),
         table: Mutex::new(table),
+        doc_ori: doc_ori.map(Mutex::new),
         dict_en: Dictionary::load(&paths.dict_en)?,
         dict_ar: Dictionary::load(&paths.dict_ar)?,
         rec_en_visual: paths.rec_en_visual,
@@ -236,7 +271,7 @@ pub fn load_models(paths: &ModelPaths) -> OcrResult<ModelSet> {
     })
 }
 
-fn load_session(
+fn build_session(
     environment: &ort::environment::Environment,
     path: &Path,
     providers: &[ExecutionProviderDispatch],
@@ -249,6 +284,27 @@ fn load_session(
         .with_intra_threads(intra_threads())
         .map_err(|err| OcrError::Model(err.to_string()))?;
     Ok(builder.commit_from_file(path)?)
+}
+
+fn load_session(
+    environment: &ort::environment::Environment,
+    path: &Path,
+    providers: &[ExecutionProviderDispatch],
+    gpu_requested: bool,
+) -> OcrResult<Session> {
+    let first = build_session(environment, path, providers);
+    let Err(error) = first else {
+        return first;
+    };
+    if !gpu_requested {
+        return Err(error);
+    }
+    // The GPU provider was chosen on "is available", which only checks that the
+    // runtime exposes it. Session creation can still fail (driver mismatch,
+    // missing device node); retry on CPU so a machine with a broken GPU stack
+    // reads documents instead of refusing to start. A corrupt model fails both
+    // attempts, so this cannot hide one.
+    build_session(environment, path, &cpu_providers())
 }
 
 /// A detected text line before recognition.

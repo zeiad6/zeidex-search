@@ -45,6 +45,12 @@ fetch "$HOST/cycloneboy/en_PP-OCRv4_rec_infer/resolve/main/en_dict.txt" \
 fetch "$HOST/cycloneboy/arabic_PP-OCRv4_rec_infer/resolve/main/arabic_dict.txt" \
     "$DEST/arabic_dict.txt"
 
+# Page orientation: PP-LCNet_x1_0_doc_ori, the small classifier that reads a
+# whole page and returns its clockwise rotation (0/90/180/270). Optional at
+# runtime: without it the engine falls back to the line-structure heuristic.
+fetch "$HOST/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/main/inference.onnx" \
+    "$DEST/doc_ori.onnx"
+
 # Layout: PP-StructureV2 PicoDet layout model. `infer_cfg.yml` carries the
 # `label_list` the engine maps class indices through, so the map is never guessed.
 fetch "$HOST/cycloneboy/picodet_lcnet_x1_0_fgd_layout_infer/resolve/main/model.onnx" \

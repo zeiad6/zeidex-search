@@ -19,6 +19,7 @@ import RegionEditor from "./ocr/RegionEditor";
 import DataIntelligence from "./ocr/DataIntelligence";
 import {
   flattenTextRegions,
+  mergeRetriedPage,
   replacePage,
   replacePageText,
   updateCellText,
@@ -329,7 +330,17 @@ export default function OcrStudio({ onBack, rtl }: { onBack: () => void; rtl: bo
       setPages(results);
       setActivePage(0);
       setProgress(null);
-      setStatus({ kind: "idle" });
+      const failed = results.filter((candidate) => candidate.error).length;
+      setStatus(
+        failed > 0
+          ? {
+              kind: "notice",
+              message: rtl
+                ? `تعذرت قراءة ${failed} صفحة؛ افتح الصفحة وأعد المحاولة`
+                : `${failed} page(s) could not be read; open one and retry`,
+            }
+          : { kind: "idle" },
+      );
       // The recognized text is the only copy of a scan's contents. Keeping it
       // locally makes the file findable by a phrase inside it; it never leaves
       // the machine and the setting can turn it off.
@@ -371,6 +382,38 @@ export default function OcrStudio({ onBack, rtl }: { onBack: () => void; rtl: bo
     } catch (err) {
       cancellingRef.current = false;
       setStatus({ kind: "error", message: String(err) });
+    }
+  };
+
+  // A failed page is retried on its own: a 200-page run must not be repeated
+  // because page 37 was damaged. The PDF path goes through the same range
+  // command the run used, so the page keeps its document index.
+  const retryPage = async () => {
+    if (!filePath || !page || runningRef.current) return;
+    if (textDocument) return;
+    const index = page.page_index;
+    runningRef.current = true;
+    setRunning(true);
+    setProgress(null);
+    setStatus({
+      kind: "working",
+      message: rtl ? "جارٍ إعادة المحاولة…" : "Retrying the page…",
+    });
+    try {
+      const replacement: PageResult = isPdf
+        ? (await api.ocrProcessPdfRange(filePath, index + 1, index + 1))[0]
+        : await api.ocrProcessImage(filePath);
+      if (!replacement) throw new Error("the page produced no result");
+      setPages(mergeRetriedPage(pages, replacement));
+      previewCache.current.clear();
+      setProgress(null);
+      setStatus({ kind: "idle" });
+    } catch (err) {
+      setProgress(null);
+      setStatus({ kind: "error", message: String(err) });
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
     }
   };
 
@@ -667,7 +710,11 @@ export default function OcrStudio({ onBack, rtl }: { onBack: () => void; rtl: bo
                   >
                     {pages.map((candidate, index) => (
                       <option key={candidate.page_index} value={index}>
-                        {rtl ? `صفحة ${candidate.page_index + 1}` : `Page ${candidate.page_index + 1}`}
+                        {candidate.error
+                          ? `⚠ ${rtl ? `صفحة ${candidate.page_index + 1}` : `Page ${candidate.page_index + 1}`}`
+                          : rtl
+                            ? `صفحة ${candidate.page_index + 1}`
+                            : `Page ${candidate.page_index + 1}`}
                       </option>
                     ))}
                   </select>
@@ -716,6 +763,43 @@ export default function OcrStudio({ onBack, rtl }: { onBack: () => void; rtl: bo
                   : undefined
               }
             />
+
+            {page &&
+              (page.error ||
+                page.rotation_degrees > 0 ||
+                page.preprocess.length > 0) && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-1.5 text-[0.62rem] text-zinc-500">
+                  {page.error && (
+                    <span
+                      className="min-w-0 flex-1 truncate text-amber-300"
+                      title={page.error}
+                    >
+                      {rtl ? `تعذرت قراءة الصفحة: ${page.error}` : `Page failed: ${page.error}`}
+                    </span>
+                  )}
+                  {page.rotation_degrees > 0 && (
+                    <span className="shrink-0 font-mono">
+                      {rtl ? `دُوّرت ${page.rotation_degrees}°` : `Rotated ${page.rotation_degrees}°`}
+                    </span>
+                  )}
+                  {page.preprocess.length > 0 && (
+                    <span className="min-w-0 truncate" title={page.preprocess.join(", ")}>
+                      {rtl ? "معالجة: " : "Cleaned: "}
+                      {page.preprocess.join(" · ")}
+                    </span>
+                  )}
+                  {page.error && (
+                    <button
+                      type="button"
+                      onClick={retryPage}
+                      disabled={running}
+                      className="shrink-0 rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[0.62rem] font-medium text-zinc-200 transition hover:border-accent-400/40 hover:text-white disabled:opacity-40"
+                    >
+                      {rtl ? "إعادة المحاولة" : "Retry"}
+                    </button>
+                  )}
+                </div>
+              )}
 
             {working && progress && progress.total > 1 && (
               <div className="flex items-center gap-2">

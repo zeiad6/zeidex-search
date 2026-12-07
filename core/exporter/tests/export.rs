@@ -10,7 +10,7 @@ use std::path::Path;
 use zeidex_exporter::{docx, xlsx};
 use zeidex_ocr::geometry::BBox;
 use zeidex_ocr::layout::{PageLayout, Region, RegionKind};
-use zeidex_ocr::pipeline::{OcrEngine, OcrEngineConfig, PageResult};
+use zeidex_ocr::pipeline::{OcrEngine, OcrEngineConfig, PageResult, PageSource};
 use zeidex_ocr::table::TableStructure;
 use zeidex_ocr::table::reconstruct;
 
@@ -57,6 +57,10 @@ fn page() -> PageResult {
             ],
         },
         text: String::new(),
+        source: PageSource::Ocr,
+        rotation_degrees: 0,
+        preprocess: Vec::new(),
+        error: None,
     }
 }
 
@@ -164,6 +168,10 @@ fn page_with(index: usize, text: &str) -> PageResult {
             }],
         },
         text: text.to_string(),
+        source: PageSource::Ocr,
+        rotation_degrees: 0,
+        preprocess: Vec::new(),
+        error: None,
     }
 }
 
@@ -204,6 +212,10 @@ fn page_with_table(title: &str, first_cell: &str, second_cell: &str) -> PageResu
             ],
         },
         text: String::new(),
+        source: PageSource::Ocr,
+        rotation_degrees: 0,
+        preprocess: Vec::new(),
+        error: None,
     }
 }
 
@@ -361,6 +373,10 @@ fn xlsx_stacks_two_tables_on_one_sheet_without_colliding() {
             ],
         },
         text: String::new(),
+        source: PageSource::Ocr,
+        rotation_degrees: 0,
+        preprocess: Vec::new(),
+        error: None,
     };
 
     let dir = tempfile::tempdir().expect("tempdir");

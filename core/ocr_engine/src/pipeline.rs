@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +11,9 @@ use crate::error::{OcrError, OcrResult};
 use crate::geometry::BBox;
 use crate::layout::{self, PageLayout, Region, RegionKind};
 use crate::onnx::{self, ModelPaths, ModelSet};
+use crate::orientation;
 use crate::pdf::{self, Pdfium};
+use crate::preprocess::{self, PreprocessConfig};
 use crate::table;
 
 /// Configuration for [`OcrEngine`]. `models_dir` is where the downloader puts
@@ -42,6 +45,21 @@ pub struct OcrEngine {
     pdfium: Option<Arc<Pdfium>>,
     dpi: f32,
     det_max_side: u32,
+    preprocess: PreprocessConfig,
+}
+
+/// Where a page's text came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageSource {
+    /// The PDF's own text layer; OCR was skipped.
+    NativeText,
+    /// Rendered and recognized on this machine.
+    Ocr,
+    /// A text, Office or spreadsheet document read by `document.rs`.
+    Document,
+    /// The page failed; `PageResult::error` says why.
+    Empty,
 }
 
 /// The recognized structure of one page.
@@ -53,6 +71,38 @@ pub struct PageResult {
     pub layout: PageLayout,
     /// Plain text in reading order, with a blank line between regions.
     pub text: String,
+    /// How the text was obtained. A native and a scanned page can sit in the
+    /// same document; this is what lets the UI mark each one.
+    pub source: PageSource,
+    /// Clockwise rotation applied before recognition, in degrees (0/90/180/270).
+    /// The preview applies the same correction, so boxes and pixels agree.
+    pub rotation_degrees: u16,
+    /// Preprocessing steps that changed the pixels, in application order.
+    pub preprocess: Vec<preprocess::Step>,
+    /// Why this page has no text. A failed page does not fail the document.
+    pub error: Option<String>,
+}
+
+impl PageResult {
+    /// A page that could not be read. Geometry is kept when the page size was
+    /// known before the failure, so the UI can still show where it sits.
+    pub fn failed(page_index: usize, width: u32, height: u32, error: impl Into<String>) -> Self {
+        Self {
+            page_index,
+            width,
+            height,
+            layout: PageLayout {
+                width,
+                height,
+                regions: Vec::new(),
+            },
+            text: String::new(),
+            source: PageSource::Empty,
+            rotation_degrees: 0,
+            preprocess: Vec::new(),
+            error: Some(error.into()),
+        }
+    }
 }
 
 /// Progress events for the Tauri command to forward to the UI.
@@ -74,6 +124,29 @@ fn stop_requested(cancel: Option<&AtomicBool>) -> OcrResult<()> {
         Some(flag) if flag.load(Ordering::Relaxed) => Err(OcrError::Cancelled),
         _ => Ok(()),
     }
+}
+
+/// How many PDF pages may be rendered and held at once.
+///
+/// A 300 DPI A4 page is 2480x3508, about 26 MB as RGB. Rendering a whole rayon
+/// wave at once meant eight of them alive before recognition started; on a
+/// 2 GB machine the benchmark peaked at 1.6 GB for a five-page file, which is
+/// the difference between "slow" and "swapped". Two in flight keeps render and
+/// recognition overlapped without letting page images set the memory ceiling.
+///
+/// The recognition sessions are mutex-guarded and cannot run a page in parallel
+/// with itself, so a large window bought little wall time in the benchmark (see
+/// `scripts/bench-ocr.sh`); the override exists to re-run that comparison.
+fn page_parallelism() -> usize {
+    if let Some(value) = std::env::var("ZEIDEX_PDF_PAGES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| (1..=32).contains(value))
+    {
+        return value;
+    }
+    let threads = rayon::current_num_threads().max(1);
+    (threads / 2).clamp(1, 2)
 }
 
 /// Resolves a requested 1-based inclusive page window into a 0-based range.
@@ -155,6 +228,10 @@ fn native_page_result(page_index: usize, native: pdf::NativePage, text: String) 
             }],
         },
         text,
+        source: PageSource::NativeText,
+        rotation_degrees: 0,
+        preprocess: Vec::new(),
+        error: None,
     }
 }
 
@@ -190,7 +267,16 @@ impl OcrEngine {
             pdfium,
             dpi: config.dpi,
             det_max_side: config.det_max_side,
+            preprocess: PreprocessConfig::auto(),
         })
+    }
+
+    /// Chooses how pages are preprocessed. The default already measures each
+    /// page and corrects only what is wrong; this is for tests and for a future
+    /// settings toggle.
+    pub fn with_preprocess(mut self, preprocess: PreprocessConfig) -> Self {
+        self.preprocess = preprocess;
+        self
     }
 
     /// Processes a raster image (PNG/JPEG/TIFF/BMP/WebP).
@@ -223,12 +309,17 @@ impl OcrEngine {
             crate::imageio::open_oriented(path)?
         };
 
+        // The preview goes through the same orientation and preprocessing as
+        // recognition. A preview that skipped either would put every region box
+        // on the wrong part of the page.
+        let prepared = self.prepare(&source);
+        let source = &*prepared.image;
         let (width, height) = source.dimensions();
         let max_side = max_side.max(64);
-        let preview = if width.max(height) > max_side {
-            source.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+        let preview: Cow<'_, DynamicImage> = if width.max(height) > max_side {
+            Cow::Owned(source.resize(max_side, max_side, image::imageops::FilterType::Triangle))
         } else {
-            source
+            Cow::Borrowed(source)
         };
         let mut png = Vec::new();
         preview.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
@@ -311,7 +402,7 @@ impl OcrEngine {
         let selected = window.len();
 
         progress(PipelineProgress::Started { pages: selected });
-        let chunk = rayon::current_num_threads().max(1);
+        let chunk = page_parallelism();
         let mut results: Vec<PageResult> = Vec::with_capacity(selected);
         let mut start = window.start;
         while start < window.end {
@@ -322,9 +413,24 @@ impl OcrEngine {
             // Deciding per page, before rendering: a page whose own text layer
             // is enough never becomes a 300 DPI bitmap, which is the difference
             // between a born-digital PDF costing a second and costing a minute.
+            //
+            // A page that fails here (a damaged object, an unrenderable image)
+            // is recorded with its error and the next page still runs. One bad
+            // page in a 200-page scan must not throw away 199 good ones.
             for index in start..end {
                 stop_requested(cancel)?;
-                let native = pdf::native_page_text(&document, index as i32, self.dpi)?;
+                let native = match pdf::native_page_text(&document, index as i32, self.dpi) {
+                    Ok(native) => native,
+                    Err(err) => {
+                        slots[index - start] =
+                            Some(PageResult::failed(index, 0, 0, err.to_string()));
+                        progress(PipelineProgress::PageDone {
+                            page: index - window.start,
+                            pages: selected,
+                        });
+                        continue;
+                    }
+                };
                 match usable_native_text(&native.text) {
                     Some(text) => {
                         slots[index - start] = Some(native_page_result(index, native, text));
@@ -333,16 +439,28 @@ impl OcrEngine {
                             pages: selected,
                         });
                     }
-                    None => images.push((
-                        index,
-                        pdf::render_document_page(&document, index as i32, self.dpi)?,
-                    )),
+                    None => match pdf::render_document_page(&document, index as i32, self.dpi) {
+                        Ok(image) => images.push((index, image)),
+                        Err(err) => {
+                            slots[index - start] = Some(PageResult::failed(
+                                index,
+                                native.width,
+                                native.height,
+                                err.to_string(),
+                            ));
+                            progress(PipelineProgress::PageDone {
+                                page: index - window.start,
+                                pages: selected,
+                            });
+                        }
+                    },
                 }
             }
 
-            let chunk_results: Vec<(usize, OcrResult<PageResult>)> = images
+            let chunk_results: Vec<(usize, OcrResult<PageResult>, u32, u32)> = images
                 .par_iter()
                 .map(|(index, image)| {
+                    let (width, height) = image.dimensions();
                     let result = stop_requested(cancel)
                         .and_then(|()| self.process_page_image(*index, image));
                     // Progress counts work done within this run; the page a
@@ -352,28 +470,73 @@ impl OcrEngine {
                         page: index - window.start,
                         pages: selected,
                     });
-                    (*index, result)
+                    (*index, result, width, height)
                 })
                 .collect();
-            for (index, result) in chunk_results {
-                slots[index - start] = Some(result?);
+            for (index, result, width, height) in chunk_results {
+                // Cancellation is a property of the run, not of a page: it must
+                // abort instead of being recorded as that page's error.
+                if let Err(OcrError::Cancelled) = &result {
+                    return Err(OcrError::Cancelled);
+                }
+                slots[index - start] = Some(match result {
+                    Ok(page) => page,
+                    Err(err) => PageResult::failed(index, width, height, err.to_string()),
+                });
             }
             for (offset, slot) in slots.into_iter().enumerate() {
-                let page = slot.ok_or_else(|| {
-                    OcrError::Pdf(format!(
-                        "page {} produced neither native text nor OCR output",
-                        start + offset
-                    ))
-                })?;
-                results.push(page);
+                results.push(slot.unwrap_or_else(|| {
+                    PageResult::failed(
+                        start + offset,
+                        0,
+                        0,
+                        "page produced neither native text nor OCR output",
+                    )
+                }));
             }
             start = end;
         }
+        // One entry per page, in document order. Native and scanned pages are
+        // merged here, not concatenated by two code paths, so a page cannot be
+        // counted twice when a run mixes both.
+        let results = assemble_pages(results);
         progress(PipelineProgress::Finished);
         Ok(results)
     }
 
+    /// Applies orientation and optional preprocessing, borrowing the original
+    /// page when neither changed it.
+    fn prepare<'a>(&self, image: &'a DynamicImage) -> Prepared<'a> {
+        let model = orientation::classify_with_model(&self.models, image)
+            .ok()
+            .flatten();
+        let decision = orientation::decide(image, model);
+        let rotated = decision.should_rotate();
+        let oriented = if rotated {
+            Cow::Owned(decision.rotation.apply(image))
+        } else {
+            Cow::Borrowed(image)
+        };
+        let processed = preprocess::apply(&self.preprocess, &oriented);
+        let steps = processed.steps.clone();
+        let image = match processed.image {
+            Some(image) => Cow::Owned(image),
+            None => oriented,
+        };
+        Prepared {
+            image,
+            rotation_degrees: if rotated {
+                decision.rotation.degrees()
+            } else {
+                0
+            },
+            steps,
+        }
+    }
+
     fn process_page_image(&self, page_index: usize, image: &DynamicImage) -> OcrResult<PageResult> {
+        let prepared = self.prepare(image);
+        let image = &*prepared.image;
         let (width, height) = image.dimensions();
 
         // A layout failure is a real error: silently degrading to a single
@@ -489,8 +652,33 @@ impl OcrEngine {
                 regions,
             },
             text,
+            source: PageSource::Ocr,
+            rotation_degrees: prepared.rotation_degrees,
+            preprocess: prepared.steps,
+            error: None,
         })
     }
+}
+
+/// A page on its way to recognition: possibly rotated, possibly corrected, and
+/// the metadata that says which.
+struct Prepared<'a> {
+    image: Cow<'a, DynamicImage>,
+    rotation_degrees: u16,
+    steps: Vec<preprocess::Step>,
+}
+
+/// Puts page results in document order and keeps exactly one per page index.
+///
+/// The pipeline builds a slot per page and never intentionally fills one twice,
+/// but native text and OCR are separate paths, and a merged range run returns
+/// to the same list. This is the single place that guarantees the invariant the
+/// exporters and the UI rely on: page N appears once. Stable sorting keeps the
+/// first result for an index, which is the one whose text was already computed.
+fn assemble_pages(mut pages: Vec<PageResult>) -> Vec<PageResult> {
+    pages.sort_by_key(|page| page.page_index);
+    pages.dedup_by_key(|page| page.page_index);
+    pages
 }
 
 fn has_extension(path: &Path, extension: &str) -> bool {
@@ -501,8 +689,66 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{pdf_page_window, stop_requested, usable_native_text};
+    use super::{
+        PageResult, PageSource, assemble_pages, pdf_page_window, stop_requested, usable_native_text,
+    };
+    use crate::layout::PageLayout;
     use std::sync::atomic::AtomicBool;
+
+    fn page(index: usize, text: &str, source: PageSource) -> PageResult {
+        PageResult {
+            page_index: index,
+            width: 10,
+            height: 10,
+            layout: PageLayout {
+                width: 10,
+                height: 10,
+                regions: Vec::new(),
+            },
+            text: text.to_string(),
+            source,
+            rotation_degrees: 0,
+            preprocess: Vec::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn native_and_scanned_pages_merge_in_order_without_duplicates() {
+        // A run's chunks can finish out of order, and native and OCR pages take
+        // different paths. The document-level invariant is still: page N
+        // appears exactly once, in order.
+        let pages = vec![
+            page(2, "third", PageSource::Ocr),
+            page(0, "first", PageSource::NativeText),
+            PageResult::failed(1, 10, 10, "damaged page"),
+            page(2, "duplicate", PageSource::Ocr),
+        ];
+        let merged = assemble_pages(pages);
+        let indices: Vec<usize> = merged.iter().map(|page| page.page_index).collect();
+        assert_eq!(indices, vec![0, 1, 2]);
+        assert_eq!(merged[0].text, "first");
+        assert_eq!(merged[1].source, PageSource::Empty);
+        assert!(
+            merged[1]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("damaged"))
+        );
+        // Stable ordering keeps the first result for a page, never the late
+        // duplicate.
+        assert_eq!(merged[2].text, "third");
+    }
+
+    #[test]
+    fn a_failed_page_keeps_its_geometry_and_no_text() {
+        let failed = PageResult::failed(4, 640, 480, "render failed");
+        assert_eq!(failed.page_index, 4);
+        assert_eq!((failed.width, failed.height), (640, 480));
+        assert!(failed.text.is_empty());
+        assert_eq!(failed.source, PageSource::Empty);
+        assert_eq!(failed.error.as_deref(), Some("render failed"));
+    }
 
     #[test]
     fn a_run_without_a_flag_never_stops() {

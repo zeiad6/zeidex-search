@@ -21,7 +21,7 @@ use std::path::Path;
 use crate::error::{OcrError, OcrResult};
 use crate::geometry::BBox;
 use crate::layout::{PageLayout, Region, RegionKind};
-use crate::pipeline::PageResult;
+use crate::pipeline::{PageResult, PageSource};
 
 /// Largest package or text file this module will open. A 64 MB `.docx` is a
 /// book with images; anything larger is not a document a launcher should index
@@ -452,6 +452,10 @@ fn into_pages(texts: Vec<String>) -> OcrResult<Vec<PageResult>> {
                 }],
             },
             text,
+            source: PageSource::Document,
+            rotation_degrees: 0,
+            preprocess: Vec::new(),
+            error: None,
         });
     }
     if pages.is_empty() {

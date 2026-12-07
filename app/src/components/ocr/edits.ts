@@ -36,6 +36,26 @@ export function replacePage(pages: PageResult[], index: number, page: PageResult
 }
 
 /**
+ * Puts a retried page back where it belongs.
+ *
+ * A retry only re-reads one page, but the replacement may arrive with a
+ * different `page_index` than the slot it replaces: a PDF range run answers
+ * with its own numbering, and a file that produced no page at all has no slot.
+ * So the merge is keyed on `page_index` rather than on list position, and the
+ * result stays sorted — the exporters and the page selector both assume that
+ * order.
+ */
+export function mergeRetriedPage(pages: PageResult[], replacement: PageResult): PageResult[] {
+  const existing = pages.some((page) => page.page_index === replacement.page_index);
+  const merged = existing
+    ? pages.map((page) =>
+        page.page_index === replacement.page_index ? replacement : page,
+      )
+    : [...pages, replacement];
+  return [...merged].sort((a, b) => a.page_index - b.page_index);
+}
+
+/**
  * The plain-text draft used by the text editor.
  *
  * Tables are excluded on purpose: a table's text lives in its cell grid, which

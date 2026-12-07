@@ -1,0 +1,315 @@
+# Zeidex 0.6.0 — engineering report
+
+This report covers the 0.6.0 release only. It records what was built, what was
+measured, and — in section K — what this machine could not exercise. Numbers
+come from the arm64 Linux host described in section D; they are not copied from
+an earlier release and not estimated.
+
+## A. What this release is
+
+0.5.0 finished the shell. 0.6.0 is about the pages the shell opens: a page that
+arrives upside down, sideways, photographed under uneven light, or damaged in
+the middle of a 200-page file. Three changes carry the release:
+
+1. **Orientation is decided before recognition.** A whole-page classifier
+   (PP-LCNet_x1_0_doc_ori, optional download) and a line-structure heuristic
+   vote; a page is only turned when one of them is confident.
+2. **A page can fail without failing the document.** Every page now carries its
+   own `source`, `rotation_degrees`, `preprocess` and `error`. A damaged page is
+   retryable in place, and the rest of the document still exports.
+3. **Preprocessing must justify itself.** Pixel work is gated on measurements
+   taken at full resolution; a clean page passes through byte-identical, and
+   the steps that did run are listed on the page.
+
+## B. What changed
+
+| Area | Change |
+| --- | --- |
+| Orientation (`orientation.rs`, new) | `Rotation` (0/90/180/270), `detect_heuristic` (near-empty row share plus ink-centroid baseline), `classify_with_model`, `decide`. Model trusted at ≥0.85; heuristic requires ≥0.25 line structure and ≥0.30 confidence. Blank and solid-ink pages are refused. |
+| Preprocessing (`preprocess.rs`, new) | `PreprocessConfig::{auto, off, manual}`, `Steps`. Gated upscale, illumination flattening, denoise, contrast, sharpen, deskew. Metrics measured on the full-resolution page, not the 512 px probe; `off()` is a byte-identical no-op. |
+| Pipeline (`pipeline.rs`) | `PageSource`, per-page error isolation, `PageResult::failed`, `assemble_pages` dedupe + ordering, preview alignment with rotated pages. |
+| Model loading (`onnx.rs`) | Optional `doc_ori` session, fail-soft when absent or corrupt. Execution providers now report whether a GPU was chosen and retry on CPU if session creation fails. |
+| Frontend (`api.ts`, `OcrStudio.tsx`) | `PageResult` extended; page selector marks failed pages; rotation/cleaning/error badge; retry-one-page flow; `mergeRetriedPage` keys on `page_index`. |
+| Models (`scripts/fetch_models.sh`) | Downloads `doc_ori.onnx` (PP-LCNet_x1_0_doc_ori). |
+| CI (`ci.yml`) | Orientation, photo and photo-quality tests run with real models; `doc_ori` is in the checksum manifest. |
+| Release (`release.yml`) | A `verify` job (format, clippy, unit suite, real-model tests, frontend tests and build) gates both bundle jobs. |
+
+## C. Version bump
+
+| File | Value |
+| --- | --- |
+| `core/Cargo.toml` (workspace) | `0.6.0` |
+| `core/Cargo.lock` | 13 workspace entries |
+| `src-tauri/Cargo.toml` / `src-tauri/Cargo.lock` | `0.6.0` |
+| `src-tauri/tauri.conf.json` | `0.6.0` |
+| `app/package.json` / `app/package-lock.json` | `0.6.0` |
+
+## D. Rust gates
+
+Environment: Linux aarch64 (PRoot on Android), Rust 1.99.1,
+`ort 2.0.0-rc.15` with `load-dynamic`, `pdfium-render 0.9.5`. The device has
+eight CPUs (three at 2.0 GHz, four at 2.8 GHz, one at 3.36 GHz), 11.3 GiB of RAM
+and 16 GiB of swap.
+
+One property of that host matters more than any number below. Android moves the
+process between cpusets while it runs: in this session the same binary measured
+19.6 s/page with `Cpus_allowed_list: 0-2` and 5.1 s/page with `0-7`, with no code
+change and no other load. `ocr_bench` now prints the CPU mask, the load average
+and the ORT thread count on every run, and section I compares only runs that
+share a mask. A timing taken across a cpuset change is not a measurement, and an
+earlier draft of this section nearly published one.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Core format | `cargo fmt --all --manifest-path core/Cargo.toml -- --check` | exit 0, 1 s |
+| Core clippy | `cargo clippy --workspace --lib --manifest-path core/Cargo.toml -- -D clippy::unwrap_used -D clippy::expect_used` | exit 0, 6 s, zero warnings |
+| Workspace tests | `cargo test --workspace --manifest-path core/Cargo.toml` | 648 passed, 0 failed, 3 ignored (52 suites), 130 s |
+| OCR unit tests | `cargo test -p zeidex-ocr --lib` | 95 passed |
+| Shell format | `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` | exit 0, 4 s |
+| Shell clippy | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used` | exit 0, 938 s, zero warnings |
+| Shell tests | `cargo test --manifest-path src-tauri/Cargo.toml --lib` | 92 passed, 0 failed, 532 s |
+| Shell check | `cargo check --manifest-path src-tauri/Cargo.toml` | exit 0, 16 s |
+
+The shell clippy gate is the expensive one: it compiles the Tauri crate with
+every target, including the `tauri::generate_context!` macro that embeds the
+built frontend, so a cold run is a quarter of an hour on this device and a warm
+run is seconds. `-D warnings` on that crate is not cosmetic — it is the gate
+that has caught the most real defects in the Tauri layer across this project.
+
+## E. Frontend gates
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Unit tests | `npm test` (tsc + `node --test`) | 114 passed, 0 failed, 5 s |
+| Type check | `npx tsc --noEmit` | exit 0, 9 s |
+| Production build | `npm run build` | clean, 493 kB JS (142 kB gzip), 10 s |
+
+The ten new tests cover `replacePage`, `mergeRetriedPage` (replace in place,
+insert a recovered page in order, append a retried last page), table-cell and
+region edits, and `replacePageText` paragraph assignment.
+
+## F. Orientation measurements
+
+The optional model, on the shipped fixtures, after fixing a double-softmax bug
+in the first implementation (see § K):
+
+| Fixture | 0° | turned 90° CW | 180° | turned 270° CW |
+| --- | --- | --- | --- | --- |
+| `table.png` (1200×760) | None, 0.926 | Cw270, 0.897 | Cw180, 0.925 | Cw90, 0.921 |
+| `photo-table.jpg` (760×1200) | Cw90, 0.921 | None, 0.925 | Cw270, 0.899 | Cw180, 0.925 |
+
+The label is the rotation already present; the reported rotation is the
+correction, which turns the other way. A page turned clockwise needs a
+counter-clockwise correction (`Cw270`), and the test asserts exactly that.
+
+Heuristic, on `arabic_lines.png`: near-empty row share is ~0.49 upright versus
+~0.14 sideways, which is the gate that stops a photo or a chart from being
+rotated. All four right angles are recovered by the heuristic alone in
+`orientation::tests`; a 0.40-confidence model prediction is ignored, a
+0.97-confidence one wins.
+
+## G. Preprocessing measurements
+
+`PreprocessConfig::auto()` is the default. Every step is *allowed*; each one runs
+only when a measurement taken on the full-resolution page says the page needs it.
+The measurements are deliberately taken after decoding, not on a downscaled
+probe: a probe melts the two-pixel strokes that the denoise and sharpen gates
+look for, so a clean 300 DPI scan reads as washed out and gets "corrected" for
+no reason. That was measured, not assumed — the probe version was written first
+and rejected.
+
+| Step | Gate (auto) | Why that measurement |
+| --- | --- | --- |
+| Upscale | long side < 900 px → ×3, < 1600 px → ×2 | Detection cannot recover line structure a 72 DPI export never had |
+| Illumination | 90th–10th percentile spread of block paper levels ≥ 9 % of full scale | Undoes a lighting gradient without moving ink |
+| Denoise | isolated dark specks ≥ 0.12 % of pixels | A clean scan measures below 0.05 %; scanner dust is far above |
+| Contrast | 2nd–98th percentile range < 110 | A washed-out page; a normal scan spans far more |
+| Sharpen | mean edge gradient on ink pixels < 46 | Recovers scanner softness without inventing edges |
+| Deskew | estimate ≥ 0.5° | Smaller tilts blur once more if rotated; the recognizer tolerates them |
+| — (refusal) | ink span < 20 levels, or paper < 60 | Blank sheets, white-on-white exports and dark photos collect no steps at all |
+
+Two properties are enforced by tests, not by intention:
+
+- **A clean page is returned untouched.** `a_clean_page_is_returned_untouched`
+  asserts the byte-identical page and an empty step list.
+- **`off()` is a guaranteed no-op.** `switching_preprocessing_off_is_a_guaranteed_no_op`
+  asserts the exact same pixels with preprocessing disabled.
+
+Geometry-changing steps report their new size: `Prepared` carries the processed
+image, and the pipeline reports `width`/`height` from the image it actually
+recognized, so region boxes and the side-by-side preview stay in one frame after
+an upscale or deskew.
+
+**Effect on accuracy: none measured.** The Arabic corpus was re-run through the
+default pipeline *with* preprocessing this release: CER 0.60 %, WER 3.45 % —
+identical to the 0.4.0 numbers, where preprocessing did not exist. The table
+fixture still reads 12/12 cells exactly (`table_smoke`). If a future gate change
+starts helping or hurting, these two tests are the tripwire.
+
+## H. What was actually run
+
+Real models, real PDFium, real fixtures — the same libraries the installers
+ship, loaded dynamically from `src-tauri/resources/lib`. Command:
+
+```bash
+cargo test --manifest-path core/Cargo.toml -p zeidex-ocr --tests -- --nocapture
+```
+
+| Suite | Time | Result and what it proves |
+| --- | --- | --- |
+| `zeidex-ocr` lib | 53.03 s | 95 passed. Heuristic angles, model thresholds, preprocessing gates, per-page errors, merge, bidi. |
+| `ocr_smoke` | 4.53 s | 11 text boxes, table 4×3 with 12 cells on `table.png`. |
+| `layout_smoke` | 2.37 s | Regions detected and labelled by the real layout model. |
+| `ocr_accuracy` | 2.12 s | Recognized boxes above the confidence floor. |
+| `table_smoke` | 1.99 s | 12/12 cells exact, cell CER 0.000, no unmatched cells. |
+| `arabic_smoke` | 1.10 s | Arabic line recognized, logical order, RTL. |
+| `arabic_cer` | 3.10 s | **CER 0.60 %, WER 3.45 %** over 167 characters / 29 words (see § G). |
+| `orientation_smoke` | 3.98 s | Four right angles: None 0.926, Cw270 0.897, Cw180 0.925, Cw90 0.921. |
+| `photo_smoke` | 14.78 s | Sideways phone photo (EXIF 6) read upright. |
+| `photo_quality` | 16.22 s | 12/12 cells on clean, low contrast, dim, blur 1.6 and JPEG q45; 11/12 on sensor noise; 10/12 on the phone photo. |
+| `pdf_smoke` | 285.14 s | Real PDF rendered, OCR'd, table structure read. |
+| `pdf_native_text` | 22.57 s | Born-digital PDF read from its text layer, no OCR run. |
+| `pdf_lifecycle` | 1081.56 s | 2 passed: second engine reuses the bound PDFium; concurrent previews and OCR share it safely. |
+
+`arabic_recognizer_ab`, `arabic_v5_smoke` and `pack_smoke` pass vacuously here:
+they need a second recognizer or a downloaded pack (`ZEIDEX_TEST_PACK_ID`) that
+this host does not have, and say so before returning.
+
+**A trap worth recording.** The first full run of the suite left
+`ZEIDEX_TEST_PDF` unset. Every PDF test printed `skipping: …` and returned
+`ok` — a green suite that had not opened a PDF. The PDF suites above were
+re-run with the variable set and are the numbers quoted. `pdf_lifecycle` is
+slow in a debug build (1081 s for two tests, each OCR-ing a full page); that is
+debug-mode ONNX, not the shipped speed, which § I measures in release mode.
+
+Workspace-wide: 648 passed, 0 failed, 3 ignored across 52 suites
+(`cargo test --workspace`). The 3 ignored are pre-existing network/optional
+cases.
+
+The timings in the table were taken on an earlier boot of this device, with the
+CPU mask at `0-7`; wall times are not reproducible across boots here (see the
+cpuset note in § D), while the pass counts, the CER/WER figures and the cell
+counts are. After the last code change, the five accuracy-bearing suites were
+re-run on this boot and returned the same verdicts:
+
+| Suite | Time on this boot | Result |
+| --- | --- | --- |
+| `arabic_smoke` | 0.89 s | pass |
+| `arabic_cer` | 2.58 s | **CER 0.60 %, WER 3.45 %**, 167 characters / 29 words |
+| `table_smoke` | 3.32 s | 4×3 table, 12/12 cells |
+| `orientation_smoke` | 8.00 s | all four right angles, model confidences above 0.85 |
+| `photo_smoke` | 14.53 s | sideways EXIF-6 photo read upright |
+
+The per-line output is in the run log; the only non-zero line is
+`long_greeting.png` (CER 4.35 %, one word dropped) — nine of the ten lines are
+transcribed exactly.
+
+### The test data
+
+Every fixture is in the repository, and most are generated by a script in
+`tools/`, so the numbers can be reproduced and the corpus can be argued with.
+The two exceptions are named as such:
+
+| Fixture | What it is | Origin | Used by |
+| --- | --- | --- | --- |
+| `arabic_corpus/` (10 PNG + `ground_truth.json`) | 167 characters, 29 words across ten lines in two fonts (IBM Plex Sans Arabic Bold, Noto Naskh Arabic Bold): greeting, long greeting, book title, invoice digits, amount, report title, school name, maqsura letter, mixed Arabic/Latin, AI/education sentence | `tools/make-arabic-corpus.py` | `arabic_smoke`, `arabic_cer`, `photo_smoke` |
+| `table.png` (1200×760) | A 4×3 table with Arabic and Latin cells | committed fixture, no generator; its twelve cells are asserted by `table_smoke` | `ocr_smoke`, `table_smoke`, `orientation_smoke`, the benchmark |
+| `table.pdf` | That same page placed on an A4 sheet at 300 DPI, image-only | committed fixture, no generator; described in `pdf_smoke` | `pdf_smoke` |
+| `text_layer.pdf` | A born-digital PDF with a real text layer | `tools/make-text-pdf.py` | `pdf_native_text` |
+| `photo-table.jpg` (760×1200) | The table photographed sideways with EXIF orientation 6, perspective and uneven light | `tools/make-photo-fixture.py` | `photo_smoke`, `photo_quality`, `orientation_smoke` |
+| `photo-rotated.jpg` | A deliberately rotated phone photo | `tools/make-photo-fixture.py` | `photo_smoke` |
+
+CER and WER are computed on the concatenation of the ten lines, character by
+character after whitespace normalization, against `ground_truth.json` — not
+against a transcription typed from memory.
+
+## I. Performance and memory
+
+Every number here comes from one boot, in release mode, with the real models and
+PDFium, through `core/ocr_engine/examples/ocr_bench`; `scripts/bench-ocr.sh`
+runs the same matrix. Each run prints its CPU mask, the load average and the ORT
+thread count, and only runs that share a mask are compared.
+
+Medians come from an interleaved A/B, not from sequential blocks. This machine
+warms up over minutes: the identical configuration measured 4.72, 2.56 and 1.67
+s/page in three consecutive rounds, so a block design would have handed the win
+to whichever variant ran last.
+
+### Per page
+
+| Case | Page | Time per page | Peak RSS |
+| --- | --- | --- | --- |
+| Image, shipped defaults | `table.png`, 1200×760 | 1.4–1.6 s warm; 2.9–3.6 s in the first minutes | 415–423 MiB |
+| PDF at 300 DPI, shipped defaults | A4, 2480×3508 | 5.9 s and 6.5 s (two runs) | 1.32 GiB |
+
+The A4 page costs about four times the image page for 9.5× the pixels, because
+detection is capped at `DETECT_MAX_SIDE` and only recognition grows with the
+render. Rendering itself is not free and is measured separately: 1.1–1.9 s per
+300 DPI A4 page on the full CPU set, 2.2–2.9 s when the process is restricted to
+the three little cores. On the five-page file that is roughly a third of the
+wall time, which is why a born-digital page is never rendered at all.
+
+### What each knob costs
+
+| Change | Effect on the image page | Design |
+| --- | --- | --- |
+| 2 ORT threads vs 1 | 2 threads faster in 8/8 pairs, median −0.41 s (~20 %) | interleaved A/B |
+| `PreprocessConfig::auto()` vs `off()` | +0.05 s median, slower in 6/8 pairs (~3 %) | interleaved A/B |
+| `doc_ori.onnx` present vs absent | 2.48 s vs 2.51 s — no measurable difference | back-to-back, same mask |
+
+The thread result is why `intra_threads()` returns `(cores / 3).clamp(1, 4)` —
+2 on this device — and why raising it is not a free win: an earlier sweep with 8
+threads was 3× slower. Preprocessing is close to free *because the gates decline
+on a clean page*; what it costs is the measurement, not the filters. The
+orientation model runs once per page on a small input and does not show up above
+the noise, which is the argument for keeping it on by default.
+
+### Pages in flight
+
+`page_parallelism()` renders up to N pages before recognizing them; the default
+is `(threads / 2).clamp(1, 2)`. Measured on the five-page PDF:
+
+| Pages in flight | 3 CPUs (mask `0-2`) | 8 CPUs (mask `0-7`) | Peak RSS |
+| --- | --- | --- | --- |
+| 1 | 19.6 s/page | 5.1 s/page | 1.05 GiB |
+| 2 | 22.5 | 3.8 | 1.26–1.34 |
+| 3 | 25.6 | 4.2 | 1.38 |
+| 5 | not measured | 5.3 | 1.45–1.85 |
+
+The 3-CPU column is one sample per configuration; the ordering was consistent
+with contention and with the 8-CPU column, where 2 wins and 5 loses. The optimum
+moves with the core count, and the formula lands on it in both shapes: 1 page in
+flight on three little cores, 2 on eight. More than that buys contention and
+memory, not time. That is the whole reason the previous five-page peak of 1.6 GB
+is now 1.32 GB: the wave is capped, not the work.
+
+### Memory
+
+The single-image peak is 415–423 MiB and does not move with the thread count or
+with preprocessing — the five ONNX sessions set that floor, not the page. A
+300 DPI A4 page adds roughly 200 MiB for each page held in flight, which is what
+the 1.32 GiB five-page figure is made of and why the default is 2 and not 5.
+
+## J. Packages
+
+PENDING
+
+## K. What was not exercised
+
+Listed with the reason, not as done:
+
+| Thing | Why not |
+| --- | --- |
+| Windows runtime and autostart | This host is Linux aarch64. `ci.yml` now runs format, clippy, the core and shell test suites and the frontend tests on `windows-latest`, and `release.yml` builds MSI/NSIS there, but no Windows binary was run in this environment: the registry autostart value, the tray menu, Start Minimized and the webview were not observed. |
+| MSI/NSIS installers | Built only by the Windows runner in `release.yml`. Their existence and digests are reported from the release, not from a local build; the silent install and the administrative MSI extraction added to `release.yml` are the only installation evidence, and they run on the runner, not here. |
+| GPU execution (CUDA / DirectML) | No CUDA or DirectML device or driver on this host. The provider selection and the CPU retry in `load_session` are in the code, but the fallback was never triggered by a real driver failure here; only session creation on CPU was exercised. |
+| macOS | Built from source, not tested; no Mac host. |
+| Perspective correction | Deliberately absent: the detector exposes axis-aligned line boxes, not the four page corners, so a warp would be applied to a guessed quad. The lighting half is covered by illumination flattening. |
+| Handwritten Arabic | The corpus is rendered text (`tools/make-arabic-corpus.py`). Nothing here measures handwriting. |
+| Very large documents | The benchmark covers the shipped fixtures (one and two pages) and one five-page file; a 200-page file was not run end-to-end here. The page loop is bounded and streaming, but "works at 200 pages" is not measured. |
+| Code signing | No signing certificate; installers are unsigned. |
+| Retry-a-page inside the running desktop shell | The frontend logic has unit tests and the payload types are shared, but the Tauri command path was not driven against a real failed page in a GUI session here. |
+
+## L. GitHub release
+
+PENDING

@@ -91,12 +91,22 @@ export interface DocumentIndexStatus {
   count: number;
 }
 
+export type PageSource = "native_text" | "ocr" | "document" | "empty";
+
 export interface PageResult {
   page_index: number;
   width: number;
   height: number;
   layout: PageLayout;
   text: string;
+  /** Where the text came from; `empty` means the page failed. */
+  source: PageSource;
+  /** Clockwise rotation applied before recognition (0/90/180/270). */
+  rotation_degrees: number;
+  /** Preprocessing steps that changed the pixels. */
+  preprocess: string[];
+  /** Why this page has no text; the rest of the document still succeeded. */
+  error: string | null;
 }
 
 /** A document profile the organizer knows. */
