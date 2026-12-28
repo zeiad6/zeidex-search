@@ -62,7 +62,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 # `ShellExecuteW` replaces `cmd /C start`: cmd would split a filename or URL on
 # `&`, and a path is user-controlled text. Same crate version the engine already
 # links on Windows, so this adds no new dependency to the graph.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
